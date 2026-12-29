@@ -47,6 +47,9 @@ impl Skins {
         if let Err(e) = skin_library::ensure_folder() {
             return log(&format!("pasta de skins: {e}"));
         }
+        if let Err(e) = self.graphics.load_fonts(&skin_library::font_files()) {
+            log(&format!("fontes das skins: {e}"));
+        }
         let positions = skin_library::load_positions();
         let [x, y] = desktop::monitors()
             .first()

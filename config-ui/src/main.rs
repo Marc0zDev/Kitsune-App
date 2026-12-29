@@ -35,10 +35,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Kitsune",
         options,
-        Box::new(|cc| {
-            theme::setup(&cc.egui_ctx);
-            Ok(Box::new(ConfigApp::new(&cc.egui_ctx)))
-        }),
+        Box::new(|cc| Ok(Box::new(ConfigApp::new(&cc.egui_ctx)))),
     )
 }
 
@@ -60,6 +57,8 @@ struct ConfigApp {
     windows_wallpaper: Option<PathBuf>,
     skins: Vec<skin_library::Entry>,
     selected_skin: Option<String>,
+    /// Última skin aberta que a lista já rolou para mostrar.
+    revealed_skin: Option<String>,
     mood: Mood,
     /// Mensagem do rodapé e se ela é um erro.
     message: Option<(String, bool)>,
@@ -90,17 +89,20 @@ impl ConfigApp {
         if config.recent.is_empty() {
             config.recent.extend(config.wallpaper_path.clone());
         }
+        let stage = Stage::new();
+        theme::setup(ctx, &stage.skin_fonts);
         let palette = Palette::new(None);
         let mut app = Self {
             saved: config.clone(),
             config,
             page: Page::Wallpaper,
-            stage: Stage::new(),
+            stage,
             logo: ctx.load_texture("logo", fox(palette), egui::TextureOptions::LINEAR),
             thumbnails: Thumbnails::new(ctx.clone()),
             windows_wallpaper: desktop::windows_wallpaper(),
             skins: Vec::new(),
             selected_skin: None,
+            revealed_skin: None,
             mood: Mood {
                 from: palette,
                 to: palette,

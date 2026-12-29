@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Id,
     Response, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
 };
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 pub const ERROR: Color32 = Color32::from_rgb(255, 176, 160);
 const TITLE_FONT: &str = "title";
@@ -148,7 +148,7 @@ pub fn dominant_tint(pixels: &[Color32]) -> Option<Tint> {
 }
 
 /// Fontes e medidas, que não mudam com a paleta.
-pub fn setup(ctx: &egui::Context) {
+pub fn setup(ctx: &egui::Context, skin_fonts: &[(String, PathBuf)]) {
     ctx.set_theme(egui::Theme::Dark);
     let mut fonts = FontDefinitions::default();
     let fallback = fonts.families[&FontFamily::Proportional].clone();
@@ -163,6 +163,21 @@ pub fn setup(ctx: &egui::Context) {
         }
         fonts.families.insert(family, names);
     }
+    let mut known: Vec<String> = Vec::new();
+    for (name, path) in skin_fonts {
+        if let Ok(bytes) = std::fs::read(path) {
+            let font = Arc::new(FontData::from_owned(bytes));
+            fonts.font_data.insert(name.clone(), font);
+            known.push(name.clone());
+            let mut names = fallback.clone();
+            names.insert(0, name.clone());
+            fonts
+                .families
+                .insert(FontFamily::Name(name.as_str().into()), names);
+        }
+    }
+    // Usar uma família que o egui não conhece derruba o app: guarda as que ele tem.
+    ctx.data_mut(|d| d.insert_temp(Id::NULL, known));
     ctx.set_fonts(fonts);
     ctx.all_styles_mut(|style| {
         for font in style.text_styles.values_mut() {
@@ -181,6 +196,16 @@ fn windows_font(file: &str) -> Option<FontData> {
     let windows = std::env::var_os("SystemRoot")?;
     let path = std::path::Path::new(&windows).join("Fonts").join(file);
     std::fs::read(path).ok().map(FontData::from_owned)
+}
+
+/// O nome da fonte escrito nela mesma, quando ela veio com uma skin.
+pub fn font_name(ui: &Ui, name: &str) -> RichText {
+    let known: Vec<String> = ui.data(|d| d.get_temp(Id::NULL)).unwrap_or_default();
+    if known.iter().any(|k| k == name) {
+        RichText::new(name).font(FontId::new(18.0, FontFamily::Name(name.into())))
+    } else {
+        RichText::new(name)
+    }
 }
 
 pub fn title_font(size: f32) -> FontId {
@@ -338,6 +363,37 @@ fn focus_ring(ui: &Ui, response: &Response, rect: egui::Rect, radius: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Uma família desconhecida derrubaria o app ao abrir a lista de fontes.
+    #[test]
+    fn font_names_never_crash_and_have_portuguese_letters() {
+        let folder = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../skins/Lofi/@Resources/Fonts/"
+        );
+        let mut skin_fonts = Vec::new();
+        for name in ["PoiretOne", "ReenieBeanie", "Shrikhand", "PixelifySans"] {
+            skin_fonts.push((
+                name.to_owned(),
+                PathBuf::from(format!("{folder}{name}.ttf")),
+            ));
+        }
+        skin_fonts.push(("Sumiu".into(), PathBuf::from("nao-existe.ttf")));
+        let ctx = egui::Context::default();
+        setup(&ctx, &skin_fonts);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            for (name, path) in &skin_fonts {
+                let text = font_name(ui, name);
+                ui.label(text);
+                if path.exists() {
+                    let font = FontId::new(18.0, FontFamily::Name(name.as_str().into()));
+                    assert!(ui.fonts_mut(|f| f.has_glyphs(&font, "terça sábado março 0123456789")));
+                }
+            }
+            ui.label(font_name(ui, "Arial"));
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn hsv_matches_known_colors() {

@@ -19,7 +19,7 @@ use eframe::egui::{
 use skin_render::{Graphics, SkinView};
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -27,6 +27,8 @@ pub struct Stage {
     /// `None` se o Direct2D falhar; a prévia segue sem as skins.
     graphics: Option<Graphics>,
     pub fonts: Vec<String>,
+    /// Nome e arquivo das fontes que vêm com as skins.
+    pub skin_fonts: Vec<(String, PathBuf)>,
     pub monitors: Vec<Monitor>,
     pub monitor: usize,
     skins: HashMap<String, Actor>,
@@ -51,13 +53,11 @@ struct Actor {
 
 impl Stage {
     pub fn new() -> Self {
-        let graphics = Graphics::new().ok();
-        Self {
-            fonts: graphics
-                .as_ref()
-                .and_then(|g| g.font_families().ok())
-                .unwrap_or_default(),
-            graphics,
+        let _ = skin_library::ensure_folder();
+        let mut stage = Self {
+            graphics: Graphics::new().ok(),
+            fonts: Vec::new(),
+            skin_fonts: Vec::new(),
             monitors: desktop::monitors(),
             monitor: 0,
             skins: HashMap::new(),
@@ -65,12 +65,23 @@ impl Stage {
             moved: Positions::new(),
             drag_start: [0, 0],
             next_refresh: Instant::now(),
+        };
+        stage.load_fonts();
+        stage
+    }
+
+    fn load_fonts(&mut self) {
+        if let Some(graphics) = &mut self.graphics {
+            let loaded = graphics.load_fonts(&skin_library::font_files());
+            self.skin_fonts = loaded.unwrap_or_default();
+            self.fonts = graphics.font_families().unwrap_or_default();
         }
     }
 
     /// Relê os arquivos, para mostrar edições feitas fora do app.
     pub fn reload_files(&mut self) {
         self.skins.clear();
+        self.load_fonts();
     }
 
     /// O que foi movido aqui passou a ser a posição de verdade.

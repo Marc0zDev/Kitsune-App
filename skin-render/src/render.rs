@@ -1,26 +1,30 @@
 //! Desenha os meters de uma skin com Direct2D e DirectWrite.
 
 use crate::{picture, sample::Value};
-use core_win32::skin::{Align, Color, Coord, Geometry, Meter, MeterKind, Shape, Skin, TextMeter};
-use std::{collections::HashMap, path::PathBuf};
+use core_win32::skin::{
+    Align, Color, Coord, Geometry, Meter, MeterKind, Shape, Skin, TextEffect, TextMeter,
+};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 use windows::{
-    Win32::{
-        Foundation::E_POINTER,
-        Graphics::{
-            Direct2D::{Common::*, *},
-            DirectWrite::*,
-            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-            Imaging::{IWICBitmapSource, IWICImagingFactory},
-        },
+    Win32::Graphics::{
+        Direct2D::{Common::*, *},
+        DirectWrite::*,
+        Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+        Imaging::{IWICBitmapSource, IWICImagingFactory},
     },
-    core::{HSTRING, Result, w},
+    core::{HSTRING, Interface, Result, w},
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
 /// Fábricas compartilhadas por todas as skins.
 pub struct Graphics {
     d2d: ID2D1Factory,
-    write: IDWriteFactory,
+    write: IDWriteFactory5,
+    /// As do Windows mais as das skins; `None` até `load_fonts`.
+    fonts: Option<IDWriteFontCollection>,
     imaging: IWICImagingFactory,
 }
 
@@ -30,6 +34,7 @@ impl Graphics {
             Ok(Self {
                 d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
                 write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                fonts: None,
                 imaging: picture::imaging_factory()?,
             })
         }
@@ -52,23 +57,67 @@ impl Graphics {
         }
     }
 
-    /// Famílias de fontes instaladas, em ordem alfabética.
-    pub fn font_families(&self) -> Result<Vec<String>> {
+    /// Junta às fontes do Windows as que vêm com as skins, sem instalar nada. Devolve o nome de
+    /// cada uma que abriu.
+    pub fn load_fonts(&mut self, files: &[PathBuf]) -> Result<Vec<(String, PathBuf)>> {
         unsafe {
-            let mut fonts = None;
-            self.write.GetSystemFontCollection(&mut fonts, false)?;
-            let fonts = fonts.ok_or(E_POINTER)?;
-            let mut names = Vec::new();
-            for i in 0..fonts.GetFontFamilyCount() {
-                let localized = fonts.GetFontFamily(i)?.GetFamilyNames()?;
-                let mut name = vec![0u16; localized.GetStringLength(0)? as usize + 1];
-                localized.GetString(0, &mut name)?;
-                name.pop();
-                names.push(String::from_utf16_lossy(&name));
+            let all = self.write.CreateFontSetBuilder()?;
+            all.AddFontSet(&self.write.GetSystemFontSet()?)?;
+            let mut loaded = Vec::new();
+            for path in files {
+                // Um arquivo com defeito não pode tirar as outras fontes.
+                let Ok(names) = self.add_font(&all, path) else {
+                    continue;
+                };
+                loaded.extend(names.into_iter().map(|name| (name, path.clone())));
             }
-            names.sort_by_key(|name| name.to_lowercase());
+            self.fonts = Some(self.collection(&all)?);
+            Ok(loaded)
+        }
+    }
+
+    unsafe fn add_font(&self, all: &IDWriteFontSetBuilder1, path: &Path) -> Result<Vec<String>> {
+        unsafe {
+            let file = self
+                .write
+                .CreateFontFileReference(&HSTRING::from(path), None)?;
+            let alone = self.write.CreateFontSetBuilder()?;
+            alone.AddFontFile(&file)?;
+            let names = family_names(&self.collection(&alone)?)?;
+            all.AddFontFile(&file)?;
             Ok(names)
         }
+    }
+
+    unsafe fn collection(&self, fonts: &IDWriteFontSetBuilder1) -> Result<IDWriteFontCollection> {
+        unsafe {
+            let set = fonts.CreateFontSet()?;
+            self.write.CreateFontCollectionFromFontSet(&set)?.cast()
+        }
+    }
+
+    /// Famílias que as skins podem usar, em ordem alfabética.
+    pub fn font_families(&self) -> Result<Vec<String>> {
+        self.fonts.as_ref().map_or(Ok(Vec::new()), family_names)
+    }
+}
+
+fn family_names(fonts: &IDWriteFontCollection) -> Result<Vec<String>> {
+    unsafe {
+        let mut names = Vec::new();
+        for i in 0..fonts.GetFontFamilyCount() {
+            let localized = fonts.GetFontFamily(i)?.GetFamilyNames()?;
+            // Fontes japonesas trazem também o nome em japonês.
+            let (mut index, mut exists) = (0, false.into());
+            localized.FindLocaleName(w!("en-us"), &mut index, &mut exists)?;
+            let index = if exists.as_bool() { index } else { 0 };
+            let mut name = vec![0u16; localized.GetStringLength(index)? as usize + 1];
+            localized.GetString(index, &mut name)?;
+            name.pop();
+            names.push(String::from_utf16_lossy(&name));
+        }
+        names.sort_by_key(|name| name.to_lowercase());
+        Ok(names)
     }
 }
 
@@ -195,18 +244,32 @@ unsafe fn draw_meter(
         match &meter.kind {
             MeterKind::Text(spec) => {
                 if let Some(layout) = &place.text {
-                    if shadow {
-                        draw_shadow(target, layout, rect)?;
+                    let mut straight = Matrix3x2::default();
+                    target.GetTransform(&mut straight);
+                    if spec.angle != 0.0 {
+                        let turned = rotation(spec.angle, rect.left, rect.top) * straight;
+                        target.SetTransform(&turned);
                     }
-                    target.DrawTextLayout(
-                        Vector2 {
-                            X: rect.left,
-                            Y: rect.top,
-                        },
-                        layout,
-                        &brush(target, spec.color)?,
-                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                    );
+                    const AROUND: [(f32, f32); 4] =
+                        [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)];
+                    if shadow {
+                        let soft = Color([0, 0, 0, 105]);
+                        draw_copies(target, layout, rect, soft, &AROUND)?;
+                        draw_copies(target, layout, rect, soft, &[(1.0, 2.0)])?;
+                    }
+                    match spec.effect {
+                        Some(TextEffect::Shadow(color)) => {
+                            // Letras grandes pedem uma sombra maior para ela aparecer.
+                            let d = (spec.size / 18.0).max(1.0);
+                            draw_copies(target, layout, rect, color, &[(d, d)])?;
+                        }
+                        Some(TextEffect::Border(color)) => {
+                            draw_copies(target, layout, rect, color, &AROUND)?;
+                        }
+                        None => {}
+                    }
+                    draw_copies(target, layout, rect, spec.color, &[(0.0, 0.0)])?;
+                    target.SetTransform(&straight);
                 }
             }
             MeterKind::Bar { color, horizontal } => {
@@ -283,22 +346,38 @@ unsafe fn draw_meter(
     }
 }
 
-/// Contorno escuro e suave: mantém o texto legível sobre qualquer wallpaper.
-unsafe fn draw_shadow(
+/// Desenha o texto numa cor só, uma vez para cada deslocamento.
+unsafe fn draw_copies(
     target: &ID2D1RenderTarget,
     layout: &IDWriteTextLayout,
     rect: D2D_RECT_F,
+    color: Color,
+    offsets: &[(f32, f32)],
 ) -> Result<()> {
     unsafe {
-        let brush = brush(target, Color([0, 0, 0, 105]))?;
-        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 2.0)] {
+        let brush = brush(target, color)?;
+        for (dx, dy) in offsets {
             let origin = Vector2 {
                 X: rect.left + dx,
                 Y: rect.top + dy,
             };
-            target.DrawTextLayout(origin, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+            target.DrawTextLayout(origin, layout, &brush, options);
         }
         Ok(())
+    }
+}
+
+/// Giro em torno de um ponto.
+fn rotation(angle: f32, x: f32, y: f32) -> Matrix3x2 {
+    let (sin, cos) = angle.sin_cos();
+    Matrix3x2 {
+        M11: cos,
+        M12: sin,
+        M21: -sin,
+        M22: cos,
+        M31: x - x * cos + y * sin,
+        M32: y - x * sin - y * cos,
     }
 }
 
@@ -441,7 +520,7 @@ fn text_layout(
     unsafe {
         let format = graphics.write.CreateTextFormat(
             &HSTRING::from(family),
-            None,
+            graphics.fonts.as_ref(),
             weight,
             if spec.italic {
                 DWRITE_FONT_STYLE_ITALIC
@@ -464,9 +543,25 @@ fn text_layout(
             Align::Center => DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             Align::End => DWRITE_PARAGRAPH_ALIGNMENT_FAR,
         })?;
-        graphics
-            .write
-            .CreateTextLayout(&text, &format, f32::from(i16::MAX), f32::from(i16::MAX))
+        let layout = graphics.write.CreateTextLayout(
+            &text,
+            &format,
+            f32::from(i16::MAX),
+            f32::from(i16::MAX),
+        )?;
+        if spec.spacing != 0.0 {
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: text.len() as u32,
+            };
+            layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(
+                0.0,
+                spec.spacing,
+                0.0,
+                range,
+            )?;
+        }
+        Ok(layout)
     }
 }
 

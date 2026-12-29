@@ -120,6 +120,9 @@ impl ConfigApp {
     }
 
     pub fn skins_page(&mut self, ui: &mut Ui) {
+        if self.selected_skin.is_none() {
+            self.revealed_skin = None;
+        }
         for index in 0..self.skins.len() {
             ui.scope(|ui| self.skin_row(ui, index));
         }
@@ -183,6 +186,10 @@ impl ConfigApp {
                 response
             })
             .inner;
+        if is_open && self.revealed_skin != self.selected_skin {
+            self.revealed_skin = self.selected_skin.clone();
+            response.scroll_to_me(Some(egui::Align::TOP));
+        }
         if response.clicked() && was_on {
             self.selected_skin = (!is_open).then(|| id.clone());
         }
@@ -286,10 +293,17 @@ impl ConfigApp {
             }
             VariableKind::Font => {
                 egui::ComboBox::from_id_salt(&variable.key)
-                    .selected_text(&current)
+                    .selected_text(theme::font_name(ui, &current))
                     .show_ui(ui, |ui| {
+                        for (font, _) in &self.stage.skin_fonts {
+                            let name = theme::font_name(ui, font);
+                            ui.selectable_value(&mut value, font.clone(), name);
+                        }
+                        ui.separator();
                         for font in &self.stage.fonts {
-                            ui.selectable_value(&mut value, font.clone(), font);
+                            if !self.stage.skin_fonts.iter().any(|(name, _)| name == font) {
+                                ui.selectable_value(&mut value, font.clone(), font);
+                            }
                         }
                     });
             }

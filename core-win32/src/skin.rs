@@ -137,6 +137,12 @@ pub enum Case {
     Lower,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextEffect {
+    Shadow(Color),
+    Border(Color),
+}
+
 #[derive(Debug)]
 pub struct TextMeter {
     /// `None` mostra o valor da primeira measure.
@@ -150,6 +156,11 @@ pub struct TextMeter {
     pub case: Case,
     pub align_x: Align,
     pub align_y: Align,
+    /// Espaço a mais entre as letras.
+    pub spacing: f32,
+    /// Radianos, em sentido horário.
+    pub angle: f32,
+    pub effect: Option<TextEffect>,
     pub percentual: bool,
     pub auto_scale: bool,
     pub decimals: usize,
@@ -457,6 +468,7 @@ fn meter_kind(kind: &str, s: &Section, folder: &Path) -> Option<MeterKind> {
     const BLACK: Color = Color([0, 0, 0, 255]);
     Some(match kind.to_lowercase().as_str() {
         "string" => {
+            let effect_color = s.color("fonteffectcolor").unwrap_or(BLACK);
             let style = s.get("stringstyle").unwrap_or_default().to_lowercase();
             let (align_x, align_y) = parse_align(&s.get("stringalign").unwrap_or_default());
             let text = s.get("text");
@@ -486,6 +498,18 @@ fn meter_kind(kind: &str, s: &Section, folder: &Path) -> Option<MeterKind> {
                 },
                 align_x,
                 align_y,
+                spacing: character_spacing(&s.get("inlinesetting").unwrap_or_default()),
+                angle: s.number("angle").unwrap_or(0.0),
+                effect: match s
+                    .get("stringeffect")
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .as_str()
+                {
+                    "shadow" => Some(TextEffect::Shadow(effect_color)),
+                    "border" => Some(TextEffect::Border(effect_color)),
+                    _ => None,
+                },
                 percentual: s.flag("percentual"),
                 auto_scale: s.get("autoscale").is_some_and(|v| v.trim() != "0"),
                 decimals: s.number("numofdecimals").unwrap_or(0.0).clamp(0.0, 10.0) as usize,
@@ -605,6 +629,18 @@ fn parse_number(text: &str) -> Option<f32> {
 }
 
 /// `R,G,B[,A]` ou `RRGGBB[AA]`.
+/// `CharacterSpacing | antes | depois`; soma os dois lados.
+fn character_spacing(setting: &str) -> f32 {
+    let mut parts = setting.split('|').map(str::trim);
+    if !parts
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("CharacterSpacing"))
+    {
+        return 0.0;
+    }
+    parts.take(2).filter_map(parse_number).sum()
+}
+
 pub fn parse_color(text: &str) -> Option<Color> {
     let text = text.trim();
     let mut color = [0, 0, 0, 255];
@@ -940,6 +976,18 @@ mod tests {
         assert_eq!(skin.meters[1].x, Coord::FromStart(0.0));
         assert_eq!(skin.meters[1].measures, [0]);
         assert_eq!(text.render(&[(42.4, None, 0.424)]), "CPU: 42%");
+    }
+
+    #[test]
+    fn text_styling() {
+        let skin = build(
+            "[M]\nMeter=String\nText=a\nAngle=(-0.5)\nStringEffect=Shadow\nFontEffectColor=1,2,3\nInlineSetting=CharacterSpacing | 1 | 2.5",
+        );
+        let MeterKind::Text(text) = &skin.meters[0].kind else {
+            panic!()
+        };
+        assert_eq!((text.spacing, text.angle), (3.5, -0.5));
+        assert_eq!(text.effect, Some(TextEffect::Shadow(Color([1, 2, 3, 255]))));
     }
 
     #[test]

@@ -31,7 +31,12 @@ números e textos). O arquivo da skin não é alterado: os ajustes ficam no `con
 prévia, arraste as skins ou use as setas do teclado (com Shift, de 1 em 1 pixel).
 
 Coloque a pasta da skin em `skins` e clique em "Atualizar lista". Depois de editar um `.ini`,
-"Aplicar" recarrega. As skins em `skins/Kitsune` servem de exemplo.
+"Aplicar" recarrega. As skins em `skins/Kitsune` e `skins/Lofi` servem de exemplo.
+
+Fontes em `@Resources/Fonts` são carregadas sem instalar nada no Windows e ficam disponíveis
+para todas as skins. As da pasta Lofi (DotGothic16, Monoton, Pixelify Sans, Poiret One, Reenie
+Beanie e Shrikhand) vêm do Google Fonts sob a SIL Open Font License, com a licença ao lado de
+cada uma.
 
 É suportado um subconjunto do Rainmeter:
 
@@ -39,6 +44,7 @@ Coloque a pasta da skin em `skins` e clique em "Atualizar lista". Depois de edit
   Calc e String, com MinValue, MaxValue, InvertMeasure e Substitute.
 - **Meters:** String, Bar, Image, Roundline e Shape (Rectangle, Ellipse e Line).
 - **Geral:** variáveis, `@Include`, `#@#`, MeterStyle, fórmulas e posições relativas (`r`/`R`).
+- **Textos:** StringEffect (Shadow e Border), Angle e InlineSetting CharacterSpacing.
 
 Não há suporte a plugins, WebParser, scripts Lua, ações de clique, bangs nem instalação de
 `.rmskin`. O que a skin usa e não é suportado aparece na aba Skins e no `daemon.log`.
