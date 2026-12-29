@@ -25,13 +25,19 @@ mova o projeto para um caminho curto ou defina `CARGO_TARGET_DIR`.
 
 ## Skins
 
-Na aba Skins, "Personalizar" muda cada uma separadamente: visual completo, sem fundo ou só os
+Na aba Skins, "Adicionar skin" abre a galeria: clique numa para pôr na tela. O seletor "Ajustando"
+mostra qual delas os controles mudam: visual completo, sem fundo ou só os
 números, tamanho, opacidade e tudo o que estiver em `[Variables]` no `.ini` (cores, fontes,
 números e textos). O arquivo da skin não é alterado: os ajustes ficam no `config.json`. Na
 prévia, arraste as skins ou use as setas do teclado (com Shift, de 1 em 1 pixel).
 
-Coloque a pasta da skin em `skins` e clique em "Atualizar lista". Depois de editar um `.ini`,
-"Aplicar" recarrega. As skins em `skins/Kitsune` e `skins/Lofi` servem de exemplo.
+Para usar uma skin do Rainmeter, coloque a pasta dela em `skins` e clique em "Atualizar" na galeria.
+
+### Fazer a sua
+
+"Criar a minha", no fim da galeria, abre um modelo comentado ([skins/modelo.ini](skins/modelo.ini));
+"Fazer uma cópia" parte de uma skin pronta. Salve o arquivo e a prévia muda na hora; "Aplicar" leva
+para a área de trabalho. Cada valor em `[Variables]` vira um controle no painel. As skins em `skins/Kitsune` e `skins/Lofi` servem de exemplo.
 
 Fontes em `@Resources/Fonts` são carregadas sem instalar nada no Windows e ficam disponíveis
 para todas as skins. As da pasta Lofi (DotGothic16, Monoton, Pixelify Sans, Poiret One, Reenie

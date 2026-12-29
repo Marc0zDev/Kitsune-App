@@ -1,6 +1,7 @@
 //! Janela de configuração: edita o `config.json`, avisa o daemon e fecha.
 #![windows_subsystem = "windows"]
 
+mod gallery;
 mod pages;
 mod stage;
 mod theme;
@@ -13,6 +14,7 @@ use core_win32::{
     skin_library::{self, Positions},
 };
 use eframe::egui::{self, RichText};
+use gallery::Gallery;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use stage::Stage;
 use std::{path::PathBuf, process::Command, time::Instant};
@@ -57,8 +59,7 @@ struct ConfigApp {
     windows_wallpaper: Option<PathBuf>,
     skins: Vec<skin_library::Entry>,
     selected_skin: Option<String>,
-    /// Última skin aberta que a lista já rolou para mostrar.
-    revealed_skin: Option<String>,
+    gallery: Gallery,
     mood: Mood,
     /// Mensagem do rodapé e se ela é um erro.
     message: Option<(String, bool)>,
@@ -102,7 +103,7 @@ impl ConfigApp {
             windows_wallpaper: desktop::windows_wallpaper(),
             skins: Vec::new(),
             selected_skin: None,
-            revealed_skin: None,
+            gallery: Gallery::default(),
             mood: Mood {
                 from: palette,
                 to: palette,
@@ -296,7 +297,14 @@ impl eframe::App for ConfigApp {
                         bottom: 4,
                     }),
             )
-            .show(ui, |ui| self.show_stage(ui));
+            .show(ui, |ui| {
+                let choosing = self.gallery.open || self.config.skins.is_empty();
+                if self.page == Page::Skins && choosing {
+                    self.show_gallery(ui);
+                } else {
+                    self.show_stage(ui);
+                }
+            });
 
         // Um "Aplicado." antigo não vale mais depois de uma mudança.
         if self.config != before && self.message.as_ref().is_some_and(|(_, is_error)| !is_error) {

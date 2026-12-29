@@ -20,7 +20,7 @@ use skin_render::{Graphics, SkinView};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub struct Stage {
@@ -49,6 +49,8 @@ struct Actor {
     /// Escala em que a textura foi desenhada.
     drawn_scale: f32,
     next_update: Instant,
+    /// Data do arquivo, para acompanhar quem está editando a skin.
+    modified: Option<SystemTime>,
 }
 
 impl Stage {
@@ -117,6 +119,65 @@ impl Stage {
         }
     }
 
+    /// Põe uma skin nova no meio do monitor mostrado; as que já tiveram lugar voltam para ele.
+    pub fn place_new(&mut self, id: &str, scale: u32) {
+        let Some(monitor) = self.current_monitor() else {
+            return;
+        };
+        let known = self.moved.get(id).or(self.positions.get(id));
+        if known.is_some_and(|at| contains(&monitor, *at)) {
+            return;
+        }
+        let gallery = format!("galeria:{id}");
+        let size = self.natural_size(&gallery).unwrap_or(vec2(300.0, 160.0)) * scale as f32 / 100.0;
+        // Um degrau por skin, para uma não cobrir a outra por completo.
+        let step = 24 * (self.moved.len() % 6) as i32;
+        let r = monitor.work;
+        self.moved.insert(
+            id.into(),
+            [
+                ((r.left + r.right - size.x as i32) / 2 + step).max(r.left),
+                ((r.top + r.bottom - size.y as i32) / 2 + step).max(r.top),
+            ],
+        );
+    }
+
+    /// Tamanho da skin em 100%, depois de desenhada uma vez.
+    fn natural_size(&self, key: &str) -> Option<Vec2> {
+        let actor = self.skins.get(key)?;
+        Some(actor.texture.as_ref()?.resolution_vec2() / actor.drawn_scale)
+    }
+
+    /// Desenha a skin no centro de `rect`, no maior tamanho que couber.
+    pub fn paint_fitted(
+        &mut self,
+        ui: &Ui,
+        key: &str,
+        id: &str,
+        settings: &SkinSettings,
+        rect: Rect,
+        max_zoom: f32,
+    ) {
+        if self.natural_size(key).is_none() {
+            self.prepare(ui.ctx(), key, id, settings, 1.0);
+        }
+        let Some(natural) = self.natural_size(key) else {
+            return;
+        };
+        let zoom = fit_zoom(natural, rect, max_zoom);
+        let pixels = ui.ctx().pixels_per_point();
+        self.prepare(ui.ctx(), key, id, settings, zoom * pixels);
+        if let Some(texture) = self.skins.get(key).and_then(|a| a.texture.as_ref()) {
+            let opacity = settings.opacity.clamp(10, 100) * 255 / 100;
+            ui.painter().image(
+                texture.id(),
+                Rect::from_center_size(rect.center(), texture.resolution_vec2() / pixels),
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::from_white_alpha(opacity as u8),
+            );
+        }
+    }
+
     /// Acompanha o que muda fora do app: skins arrastadas na área de trabalho e monitores.
     fn refresh(&mut self) {
         if self.next_refresh <= Instant::now() {
@@ -154,9 +215,13 @@ impl Stage {
             texture: None,
             drawn_scale: 0.0,
             next_update: now + Duration::from_millis(400),
+            modified: modified(id),
         });
         let mut dirty = actor.texture.is_none() || actor.drawn_scale != scale;
-        if actor.settings != *settings {
+        let tick = actor.next_update <= now;
+        let saved = if tick { modified(id) } else { actor.modified };
+        if actor.settings != *settings || actor.modified != saved {
+            actor.modified = saved;
             if let (Some(view), Some(skin)) = (&mut actor.view, load()) {
                 view.replace_skin(skin);
             }
@@ -166,7 +231,7 @@ impl Stage {
         let Some(view) = &mut actor.view else {
             return;
         };
-        if actor.next_update <= now {
+        if tick {
             actor.next_update = now + Duration::from_millis(view.skin.update_ms.max(250));
             view.sample();
             dirty = true;
@@ -212,6 +277,11 @@ impl Stage {
     }
 }
 
+fn modified(id: &str) -> Option<SystemTime> {
+    let path = skin_library::path_of(id).ok()?;
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
 fn contains(monitor: &Monitor, [x, y]: [i32; 2]) -> bool {
     let r = monitor.rect;
     (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
@@ -236,10 +306,7 @@ impl ConfigApp {
         ui.vertical_centered(|ui| {
             let slack = (area.y - size.y).max(0.0);
             ui.add_space(slack * 0.4);
-            let (screen, response) = ui.allocate_exact_size(size, Sense::click());
-            if response.clicked() {
-                self.selected_skin = None;
-            }
+            let (screen, _) = ui.allocate_exact_size(size, Sense::hover());
             self.paint_wallpaper(ui, screen);
             // A barra vem antes: as skins ficam atrás dela só quando se cruzam, o que é raro,
             // e assim continuam fáceis de pegar.
@@ -431,15 +498,10 @@ impl ConfigApp {
         let Some(monitor) = self.stage.current_monitor() else {
             return;
         };
-        let Some(natural) = self.stage.skins.get(id).and_then(|actor| {
-            let texture = actor.texture.as_ref()?;
-            Some(texture.resolution_vec2() / actor.drawn_scale)
-        }) else {
+        let Some(natural) = self.stage.natural_size(id) else {
             return;
         };
-        let room = rect.size() - vec2(16.0, 16.0);
-        let zoom = (room.x / natural.x).min(room.y / natural.y).min(1.5);
-        let pixels = ui.ctx().pixels_per_point();
+        let zoom = fit_zoom(natural, rect, 1.5);
         // O pedaço do wallpaper que fica mesmo atrás dela.
         let real_zoom = zoom * 100.0 / settings.scale.clamp(25, 400) as f32;
         let r = monitor.rect;
@@ -455,24 +517,15 @@ impl ConfigApp {
             skin_rect.min - offset,
             vec2((r.right - r.left) as f32, (r.bottom - r.top) as f32) * real_zoom,
         );
-        ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+        // Aparece quando a skin está na beirada do monitor.
+        ui.painter()
+            .rect_filled(rect, 0.0, Palette::of(ui.ctx()).ground);
         ui.scope(|ui| {
             ui.set_clip_rect(rect.intersect(ui.clip_rect()));
             self.paint_current(ui, screen);
         });
         let key = format!("perto:{id}");
-        self.stage
-            .prepare(ui.ctx(), &key, id, settings, zoom * pixels);
-        let actor = self.stage.skins.get(&key);
-        if let Some(texture) = actor.and_then(|a| a.texture.as_ref()) {
-            let opacity = settings.opacity.clamp(10, 100) * 255 / 100;
-            ui.painter().image(
-                texture.id(),
-                Rect::from_center_size(rect.center(), texture.resolution_vec2() / pixels),
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::from_white_alpha(opacity as u8),
-            );
-        }
+        self.stage.paint_fitted(ui, &key, id, settings, rect, 1.5);
     }
 
     /// Uma ideia da barra: o acrílico de verdade é o Windows que desenha.
@@ -525,6 +578,12 @@ fn arrow_keys(ui: &Ui, id: Id) -> [i32; 2] {
             axis(Key::ArrowUp, Key::ArrowDown),
         ]
     })
+}
+
+/// Zoom para caber em `rect` com uma folga nas bordas.
+fn fit_zoom(natural: Vec2, rect: Rect, max: f32) -> f32 {
+    let room = rect.size() - vec2(16.0, 16.0);
+    (room.x / natural.x).min(room.y / natural.y).min(max)
 }
 
 fn scaled(rect: Rect, factor: Vec2) -> Rect {

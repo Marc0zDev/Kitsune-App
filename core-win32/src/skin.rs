@@ -695,7 +695,7 @@ fn parse_substitute(text: &str) -> Vec<(String, String)> {
 }
 
 /// UTF-16 (o padrão do Rainmeter), UTF-8 ou, em último caso, ANSI.
-fn read_text(path: &Path) -> io::Result<String> {
+pub(crate) fn read_text(path: &Path) -> io::Result<String> {
     let bytes = fs::read(path)?;
     Ok(match bytes.as_slice() {
         [0xFF, 0xFE, rest @ ..] => {

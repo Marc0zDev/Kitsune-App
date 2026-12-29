@@ -120,131 +120,89 @@ impl ConfigApp {
     }
 
     pub fn skins_page(&mut self, ui: &mut Ui) {
-        if self.selected_skin.is_none() {
-            self.revealed_skin = None;
-        }
-        for index in 0..self.skins.len() {
-            ui.scope(|ui| self.skin_row(ui, index));
-        }
-        if self.skins.is_empty() {
-            heading(ui, "Nenhuma skin na pasta");
-            note(
-                ui,
-                "Abra a pasta, copie uma skin do Rainmeter para dentro dela e atualize a lista.",
-            );
-        }
+        ui.horizontal(|ui| {
+            if theme::primary_button(ui, "Adicionar skin").clicked() {
+                self.gallery.open = true;
+            }
+            if let Some(id) = self
+                .selected_skin
+                .clone()
+                .filter(|_| !self.config.skins.is_empty())
+                && theme::quiet_button(ui, "Tirar da tela").clicked()
+            {
+                self.config.skins.retain(|other| *other != id);
+            }
+        });
+        ui.add_space(4.0);
 
-        ui.add_space(6.0);
+        let on_screen = self.config.skins.clone();
+        // Sempre há uma escolhida enquanto houver skins na tela.
+        if !self
+            .selected_skin
+            .as_ref()
+            .is_some_and(|id| on_screen.contains(id))
+        {
+            self.selected_skin = on_screen.last().cloned();
+        }
+        let Some(mut id) = self.selected_skin.clone() else {
+            heading(ui, "Nenhuma skin na tela");
+            note(ui, "Escolha uma na galeria ao lado para começar.");
+            return;
+        };
+        row(ui, "Ajustando", |ui| {
+            let width = ui.available_width() - 16.0;
+            egui::ComboBox::from_id_salt("skin")
+                .width(width)
+                .selected_text(self.skin_name(&id))
+                .show_ui(ui, |ui| {
+                    for other in &on_screen {
+                        let name = self.skin_name(other);
+                        ui.selectable_value(&mut id, other.clone(), name);
+                    }
+                });
+        });
+        self.selected_skin = Some(id.clone());
+        let warnings = self.skins.iter().find(|skin| skin.id == id);
+        if let Some(warnings) = warnings
+            .map(|skin| &skin.warnings)
+            .filter(|w| !w.is_empty())
+        {
+            let text = RichText::new("Está incompleta: usa recursos que o Kitsune não tem")
+                .small()
+                .color(theme::ERROR);
+            ui.label(text).on_hover_text(warnings.join("\n"));
+        }
+        ui.push_id(&id, |ui| self.customize(ui, &id));
+
+        ui.add_space(10.0);
         let mut movable = !self.config.skins_locked;
         toggle_row(ui, &mut movable, "Mover na área de trabalho");
         self.config.skins_locked = !movable;
         if !movable {
             note(ui, "As skins estão fixas e os cliques passam por elas.");
         }
-
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if theme::button(ui, "Abrir pasta").clicked() {
-                let folder = skin_library::ensure_folder();
-                self.open_with("explorer.exe", folder);
-            }
-            if theme::button(ui, "Atualizar lista").clicked() {
-                self.refresh_skins();
-                self.stage.reload_files();
-            }
-        });
     }
 
-    fn skin_row(&mut self, ui: &mut Ui, index: usize) {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        let skin = &self.skins[index];
-        let (id, name) = (skin.id.clone(), skin.name.clone());
-        let details = skin.information.clone().or(skin.author.clone());
-        let warnings = skin.warnings.clone();
-        let palette = Palette::of(ui.ctx());
-
-        let was_on = self.config.skins.contains(&id);
-        let mut on = was_on;
-        let is_open = was_on && self.selected_skin.as_ref() == Some(&id);
-        let response = ui
-            .horizontal(|ui| {
-                ui.set_min_height(30.0);
-                let color = if was_on { palette.text } else { palette.muted };
-                let text = RichText::new(&name)
-                    .font(theme::title_font(17.0))
-                    .color(color);
-                let response = ui.add(Label::new(text).selectable(false).sense(Sense::click()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    theme::switch(ui, &mut on, &name);
-                    if was_on {
-                        let text = if is_open { "Fechar" } else { "Personalizar" };
-                        if theme::quiet_button(ui, text).clicked() {
-                            self.selected_skin = (!is_open).then(|| id.clone());
-                        }
-                    }
-                });
-                response
-            })
-            .inner;
-        if is_open && self.revealed_skin != self.selected_skin {
-            self.revealed_skin = self.selected_skin.clone();
-            response.scroll_to_me(Some(egui::Align::TOP));
-        }
-        if response.clicked() && was_on {
-            self.selected_skin = (!is_open).then(|| id.clone());
-        }
-        if on && !was_on {
-            self.config.skins.push(id.clone());
-            self.selected_skin = Some(id.clone());
-        } else if was_on && !on {
-            self.config.skins.retain(|other| *other != id);
-        }
-        if !was_on && let Some(details) = details {
-            note(ui, details);
-        }
-        if !warnings.is_empty() {
-            let text = RichText::new("Vai aparecer incompleta")
-                .small()
-                .color(theme::ERROR);
-            let list = format!("O Kitsune não entende:\n{}", warnings.join("\n"));
-            ui.label(text).on_hover_text(list);
-        }
-        if is_open && on {
-            egui::Frame::new()
-                .fill(palette.ground)
-                .corner_radius(10.0)
-                .inner_margin(12.0)
-                .show(ui, |ui| {
-                    ui.push_id(&id, |ui| self.customize(ui, &id));
-                });
-        }
-        ui.add_space(2.0);
+    fn skin_name(&self, id: &str) -> String {
+        let skin = self.skins.iter().find(|skin| skin.id == id);
+        skin.map_or_else(|| id.to_owned(), |skin| skin.name.clone())
     }
 
     /// Ajustes de uma skin; tudo aparece na hora na prévia.
     fn customize(&mut self, ui: &mut Ui, id: &str) {
-        ui.spacing_mut().item_spacing.y = 10.0;
-        let palette = Palette::of(ui.ctx());
         let mut settings = self.config.settings_of(id);
         let before = settings.clone();
 
         self.paint_closeup(ui, id, &settings);
-        // O trilho precisa se destacar do fundo mais escuro deste bloco.
-        egui::Frame::new()
-            .fill(palette.control)
-            .corner_radius(9.0)
-            .inner_margin(1.0)
-            .show(ui, |ui| {
-                segmented(
-                    ui,
-                    &mut settings.look,
-                    &[
-                        (Look::Full, "Completa"),
-                        (Look::NoBackground, "Sem fundo"),
-                        (Look::NumbersOnly, "Só números"),
-                    ],
-                );
-            });
+        segmented(
+            ui,
+            &mut settings.look,
+            &[
+                (Look::Full, "Completa"),
+                (Look::NoBackground, "Sem fundo"),
+                (Look::NumbersOnly, "Só números"),
+            ],
+        );
         row(ui, "Tamanho", |ui| {
             ui.add(Slider::new(&mut settings.scale, 50..=200).suffix("%"));
         });
@@ -266,7 +224,19 @@ impl ConfigApp {
             if theme::quiet_button(ui, "Voltar ao original").clicked() {
                 settings = SkinSettings::default();
             }
-            if theme::quiet_button(ui, "Editar arquivo").clicked() {
+        });
+        ui.add_space(10.0);
+        heading(ui, "Mudar o desenho");
+        note(
+            ui,
+            "Abra o arquivo, edite e salve: a prévia acompanha. Numa cópia, a original fica intacta.",
+        );
+        ui.horizontal(|ui| {
+            if theme::button(ui, "Fazer uma cópia").clicked() {
+                let copy = skin_library::duplicate(id, &self.skin_name(id));
+                self.adopt(copy, settings.clone());
+            }
+            if theme::quiet_button(ui, "Abrir o arquivo").clicked() {
                 let file = skin_library::path_of(id);
                 self.open_with("notepad.exe", file);
             }
@@ -327,7 +297,7 @@ impl ConfigApp {
         }
     }
 
-    fn open_with(&mut self, program: &str, path: std::io::Result<PathBuf>) {
+    pub fn open_with(&mut self, program: &str, path: std::io::Result<PathBuf>) {
         let opened = path.and_then(|path| Command::new(program).arg(path).spawn());
         if let Err(e) = opened {
             self.message = Some((format!("Não foi possível abrir: {e}"), true));
