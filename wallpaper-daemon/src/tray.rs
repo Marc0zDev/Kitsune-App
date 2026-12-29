@@ -1,5 +1,6 @@
 //! Ícone da bandeja. Os cliques viram mensagens para a janela de controle.
 
+use core_win32::icon;
 use std::sync::Arc;
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
@@ -38,7 +39,7 @@ impl Tray {
 
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_icon(play_icon()?)
+            .with_icon(Icon::from_rgba(icon::rgba(32), 32, 32)?)
             .with_tooltip("Kitsune")
             .build()?;
         Ok(Self { icon, pause })
@@ -52,22 +53,4 @@ impl Tray {
     pub fn set_status(&self, status: &str) {
         let _ = self.icon.set_tooltip(Some(format!("Kitsune: {status}")));
     }
-}
-
-/// Quadrado escuro com um triângulo de "play" laranja.
-fn play_icon() -> Result<Icon, tray_icon::BadIcon> {
-    const SIZE: i32 = 32;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let half_height = (24 - x) * 9 / 14;
-            let inside = (10..24).contains(&x) && (y - SIZE / 2).abs() <= half_height;
-            rgba.extend(if inside {
-                [255, 122, 26, 255]
-            } else {
-                [24, 24, 27, 255]
-            });
-        }
-    }
-    Icon::from_rgba(rgba, SIZE as u32, SIZE as u32)
 }

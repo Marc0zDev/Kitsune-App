@@ -1,19 +1,25 @@
 //! Janela de configuração: edita o `config.json`, avisa o daemon e fecha.
 #![windows_subsystem = "windows"]
 
-use core_win32::{Config, Fit, TaskbarStyle, config::beside_exe, ipc};
-use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
-use std::process::Command;
+mod pages;
+mod theme;
+mod thumbnails;
 
-const ACCENT: Color32 = Color32::from_rgb(255, 122, 26);
-const MUTED: Color32 = Color32::from_rgb(150, 150, 158);
+use core_win32::{Config, config::beside_exe, icon, ipc, skin_library};
+use eframe::egui::{self, RichText};
+use std::process::Command;
+use thumbnails::Thumbnails;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([460.0, 520.0])
-            .with_resizable(false)
-            .with_maximize_button(false),
+            .with_inner_size([900.0, 640.0])
+            .with_min_inner_size([720.0, 480.0])
+            .with_icon(egui::IconData {
+                rgba: icon::rgba(64),
+                width: 64,
+                height: 64,
+            }),
         centered: true,
         ..Default::default()
     };
@@ -21,45 +27,159 @@ fn main() -> eframe::Result {
         "Kitsune",
         options,
         Box::new(|cc| {
-            apply_theme(&cc.egui_ctx);
-            Ok(Box::new(ConfigApp::new()))
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(ConfigApp::new(&cc.egui_ctx)))
         }),
     )
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Wallpaper,
+    Skins,
+    Taskbar,
+}
+
 struct ConfigApp {
     config: Config,
+    /// Como está no disco, para saber se há algo a aplicar.
+    saved: Config,
+    page: Page,
+    logo: egui::TextureHandle,
+    thumbnails: Thumbnails,
+    skins: Vec<skin_library::Entry>,
     /// Mensagem do rodapé e se ela é um erro.
     message: Option<(String, bool)>,
 }
 
 impl ConfigApp {
-    fn new() -> Self {
-        match Config::load() {
-            Ok(config) => Self {
-                config,
-                message: None,
-            },
-            Err(e) => Self {
-                config: Config::default(),
-                message: Some((
-                    format!("config.json inválido, mostrando o padrão: {e}"),
-                    true,
-                )),
-            },
+    fn new(ctx: &egui::Context) -> Self {
+        let (config, message) = match Config::load() {
+            Ok(config) => (config, None),
+            Err(e) => {
+                let text = format!("config.json inválido, mostrando o padrão: {e}");
+                (Config::default(), Some((text, true)))
+            }
+        };
+        let logo = egui::ColorImage::from_rgba_unmultiplied([96, 96], &icon::rgba(96));
+        let mut app = Self {
+            saved: config.clone(),
+            config,
+            page: Page::Wallpaper,
+            logo: ctx.load_texture("logo", logo, egui::TextureOptions::LINEAR),
+            thumbnails: Thumbnails::new(ctx.clone()),
+            skins: Vec::new(),
+            message,
+        };
+        app.refresh_skins();
+        app
+    }
+
+    fn refresh_skins(&mut self) {
+        match skin_library::list() {
+            Ok(skins) => self.skins = skins,
+            Err(e) => self.message = Some((format!("Pasta de skins: {e}"), true)),
         }
     }
 
     fn apply(&mut self) -> bool {
         match save_and_notify(&self.config) {
             Ok(()) => {
-                self.message = Some(("Configuração aplicada.".into(), false));
+                self.saved = self.config.clone();
+                self.message = Some(("Aplicado.".into(), false));
                 true
             }
             Err(e) => {
                 self.message = Some((format!("Não foi possível aplicar: {e}"), true));
                 false
             }
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.image((self.logo.id(), egui::vec2(36.0, 36.0)));
+            ui.label(
+                RichText::new("Kitsune")
+                    .size(20.0)
+                    .strong()
+                    .color(theme::TEXT),
+            );
+        });
+        ui.add_space(20.0);
+        for (page, label) in [
+            (Page::Wallpaper, "Wallpaper"),
+            (Page::Skins, "Skins"),
+            (Page::Taskbar, "Barra de tarefas"),
+        ] {
+            if theme::nav_item(ui, self.page == page, label).clicked() {
+                self.page = page;
+            }
+        }
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            if let Some((text, is_error)) = &self.message {
+                let color = if *is_error {
+                    theme::ERROR
+                } else {
+                    theme::MUTED
+                };
+                ui.add(egui::Label::new(RichText::new(text).color(color)).truncate());
+            } else if self.config != self.saved {
+                ui.label(RichText::new("Há mudanças não aplicadas.").color(theme::MUTED));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::primary_button(ui, "Aplicar e fechar").clicked() && self.apply() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if theme::button(ui, "Aplicar").clicked() {
+                    self.apply();
+                }
+            });
+        });
+    }
+}
+
+impl eframe::App for ConfigApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.accept_dropped_file(ui.ctx());
+        let before = self.config.clone();
+
+        egui::Panel::left("sidebar")
+            .exact_size(190.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(16.0))
+            .show(ui, |ui| self.sidebar(ui));
+        egui::Panel::bottom("footer")
+            .exact_size(64.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::SIDEBAR)
+                    .inner_margin(egui::Margin::symmetric(24, 0)),
+            )
+            .show(ui, |ui| self.footer(ui));
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BACKGROUND)
+                    .inner_margin(24.0),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| match self.page {
+                        Page::Wallpaper => self.wallpaper_page(ui),
+                        Page::Skins => self.skins_page(ui),
+                        Page::Taskbar => self.taskbar_page(ui),
+                    });
+            });
+
+        // Um "Aplicado." antigo não vale mais depois de uma mudança.
+        if self.config != before && self.message.as_ref().is_some_and(|(_, is_error)| !is_error) {
+            self.message = None;
         }
     }
 }
@@ -73,131 +193,4 @@ fn save_and_notify(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("{}: {e}", daemon.display()))?;
     }
     Ok(())
-}
-
-impl eframe::App for ConfigApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let background = ui.visuals().panel_fill;
-        egui::Frame::new()
-            .fill(background)
-            .inner_margin(24.0)
-            .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                ui.spacing_mut().item_spacing.y = 10.0;
-
-                section(ui, "WALLPAPER");
-                self.video_row(ui);
-                ui.horizontal(|ui| {
-                    ui.label("Ajuste");
-                    let fit = &mut self.config.fit;
-                    ui.selectable_value(fit, Fit::Cover, "Preencher");
-                    ui.selectable_value(fit, Fit::Contain, "Inteiro");
-                    ui.selectable_value(fit, Fit::Stretch, "Esticar");
-                });
-                ui.checkbox(&mut self.config.muted, "Sem som");
-                ui.checkbox(
-                    &mut self.config.pause_on_fullscreen,
-                    "Pausar com app em tela cheia",
-                );
-
-                ui.add_space(14.0);
-                section(ui, "BARRA DE TAREFAS");
-                ui.horizontal(|ui| {
-                    ui.label("Fundo");
-                    let style = &mut self.config.taskbar_style;
-                    ui.selectable_value(style, TaskbarStyle::Normal, "Padrão");
-                    ui.selectable_value(style, TaskbarStyle::Transparent, "Transparente");
-                    ui.selectable_value(style, TaskbarStyle::Blur, "Desfoque");
-                    ui.selectable_value(style, TaskbarStyle::Acrylic, "Acrílico");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Opacidade");
-                    let mut percent = (self.config.taskbar_opacity as f32 / 2.55).round() as u8;
-                    // Mínimo de 20% para a barra nunca sumir.
-                    let slider = egui::Slider::new(&mut percent, 20..=100).suffix("%");
-                    if ui.add(slider).changed() {
-                        self.config.taskbar_opacity = (percent as f32 * 2.55).round() as u8;
-                    }
-                });
-                ui.label(
-                    RichText::new("A opacidade vale para a barra inteira, com os ícones.")
-                        .small()
-                        .color(MUTED),
-                );
-
-                ui.add_space(18.0);
-                ui.horizontal(|ui| {
-                    let primary = egui::Button::new(
-                        RichText::new("Aplicar e fechar")
-                            .color(Color32::BLACK)
-                            .strong(),
-                    )
-                    .fill(ACCENT)
-                    .min_size([150.0, 34.0].into());
-                    if ui.add(primary).clicked() && self.apply() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                    if ui
-                        .add(egui::Button::new("Aplicar").min_size([90.0, 34.0].into()))
-                        .clicked()
-                    {
-                        self.apply();
-                    }
-                });
-                if let Some((text, is_error)) = &self.message {
-                    let color = if *is_error {
-                        ui.visuals().error_fg_color
-                    } else {
-                        MUTED
-                    };
-                    ui.label(RichText::new(text).color(color));
-                }
-            });
-    }
-}
-
-impl ConfigApp {
-    fn video_row(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui.button("Escolher vídeo…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Vídeo", &["mp4", "m4v", "mov", "wmv"])
-                    .pick_file()
-            {
-                self.config.video_path = Some(path);
-            }
-            if self.config.video_path.is_some() && ui.button("Remover").clicked() {
-                self.config.video_path = None;
-            }
-        });
-        let text = match &self.config.video_path {
-            Some(path) => path.display().to_string(),
-            None => "Nenhum vídeo: o papel de parede do Windows continua.".into(),
-        };
-        ui.add(egui::Label::new(RichText::new(text).monospace().color(MUTED)).truncate());
-    }
-}
-
-fn section(ui: &mut egui::Ui, title: &str) {
-    ui.label(RichText::new(title).monospace().strong().color(ACCENT));
-    ui.separator();
-}
-
-fn apply_theme(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|style| {
-        let v = &mut style.visuals;
-        v.panel_fill = Color32::from_rgb(18, 18, 20);
-        v.selection.bg_fill = ACCENT;
-        v.selection.stroke = Stroke::new(1.0, Color32::BLACK);
-        for w in [
-            &mut v.widgets.noninteractive,
-            &mut v.widgets.inactive,
-            &mut v.widgets.hovered,
-            &mut v.widgets.active,
-        ] {
-            w.corner_radius = CornerRadius::same(2);
-        }
-        style.spacing.button_padding = [10.0, 6.0].into();
-    });
 }
