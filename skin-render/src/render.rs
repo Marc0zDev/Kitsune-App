@@ -1,15 +1,17 @@
 //! Desenha os meters de uma skin com Direct2D e DirectWrite.
 
-use super::sample::Value;
-use crate::image;
+use crate::{picture, sample::Value};
 use core_win32::skin::{Align, Color, Coord, Geometry, Meter, MeterKind, Shape, Skin, TextMeter};
 use std::{collections::HashMap, path::PathBuf};
 use windows::{
-    Win32::Graphics::{
-        Direct2D::{Common::*, *},
-        DirectWrite::*,
-        Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-        Imaging::{IWICBitmapSource, IWICImagingFactory},
+    Win32::{
+        Foundation::E_POINTER,
+        Graphics::{
+            Direct2D::{Common::*, *},
+            DirectWrite::*,
+            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            Imaging::{IWICBitmapSource, IWICImagingFactory},
+        },
     },
     core::{HSTRING, Result, w},
 };
@@ -28,7 +30,7 @@ impl Graphics {
             Ok(Self {
                 d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
                 write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
-                imaging: image::imaging_factory()?,
+                imaging: picture::imaging_factory()?,
             })
         }
     }
@@ -47,6 +49,25 @@ impl Graphics {
                     dpiY: 96.0,
                     ..Default::default()
                 })
+        }
+    }
+
+    /// Famílias de fontes instaladas, em ordem alfabética.
+    pub fn font_families(&self) -> Result<Vec<String>> {
+        unsafe {
+            let mut fonts = None;
+            self.write.GetSystemFontCollection(&mut fonts, false)?;
+            let fonts = fonts.ok_or(E_POINTER)?;
+            let mut names = Vec::new();
+            for i in 0..fonts.GetFontFamilyCount() {
+                let localized = fonts.GetFontFamily(i)?.GetFamilyNames()?;
+                let mut name = vec![0u16; localized.GetStringLength(0)? as usize + 1];
+                localized.GetString(0, &mut name)?;
+                name.pop();
+                names.push(String::from_utf16_lossy(&name));
+            }
+            names.sort_by_key(|name| name.to_lowercase());
+            Ok(names)
         }
     }
 }
@@ -117,6 +138,7 @@ pub fn arrange(
     Ok((placed, size))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     graphics: &Graphics,
     target: &ID2D1RenderTarget,
@@ -125,6 +147,7 @@ pub fn draw(
     values: &[Value],
     images: &mut Images,
     scale: f32,
+    clear: Option<Color>,
 ) -> Result<()> {
     unsafe {
         target.BeginDraw();
@@ -138,14 +161,17 @@ pub fn draw(
         });
         // ClearType não funciona sobre fundo transparente.
         target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        target.Clear(skin.background.map(color_f).as_ref().map(|c| c as *const _));
+        target.Clear(clear.map(color_f).as_ref().map(|c| c as *const _));
         for (meter, place) in skin.meters.iter().zip(placed) {
-            draw_meter(graphics, target, meter, place, values, images)?;
+            if meter.visible {
+                draw_meter(graphics, target, meter, place, values, images, skin.shadow)?;
+            }
         }
         target.EndDraw(None, None)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_meter(
     graphics: &Graphics,
     target: &ID2D1RenderTarget,
@@ -153,6 +179,7 @@ unsafe fn draw_meter(
     place: &Placed,
     values: &[Value],
     images: &mut Images,
+    shadow: bool,
 ) -> Result<()> {
     let rect = place.rect;
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
@@ -168,6 +195,9 @@ unsafe fn draw_meter(
         match &meter.kind {
             MeterKind::Text(spec) => {
                 if let Some(layout) = &place.text {
+                    if shadow {
+                        draw_shadow(target, layout, rect)?;
+                    }
                     target.DrawTextLayout(
                         Vector2 {
                             X: rect.left,
@@ -244,10 +274,29 @@ unsafe fn draw_meter(
                 }
             }
             MeterKind::Shape(shapes) => {
-                for shape in shapes {
+                for shape in shapes.iter().filter(|s| s.visible) {
                     draw_shape(target, shape, rect.left, rect.top)?;
                 }
             }
+        }
+        Ok(())
+    }
+}
+
+/// Contorno escuro e suave: mantém o texto legível sobre qualquer wallpaper.
+unsafe fn draw_shadow(
+    target: &ID2D1RenderTarget,
+    layout: &IDWriteTextLayout,
+    rect: D2D_RECT_F,
+) -> Result<()> {
+    unsafe {
+        let brush = brush(target, Color([0, 0, 0, 105]))?;
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 2.0)] {
+            let origin = Vector2 {
+                X: rect.left + dx,
+                Y: rect.top + dy,
+            };
+            target.DrawTextLayout(origin, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
         }
         Ok(())
     }
@@ -456,7 +505,7 @@ fn load_image(
     path: &PathBuf,
 ) -> Option<IWICBitmapSource> {
     if !images.contains_key(path) {
-        images.insert(path.clone(), image::load(&graphics.imaging, path).ok());
+        images.insert(path.clone(), picture::load(&graphics.imaging, path).ok());
     }
     images.get(path).cloned().flatten()
 }

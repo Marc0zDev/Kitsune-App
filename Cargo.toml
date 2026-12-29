@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core-win32", "wallpaper-daemon", "config-ui"]
+members = ["core-win32", "skin-render", "wallpaper-daemon", "config-ui"]
 
 [profile.release]
 opt-level = "s"

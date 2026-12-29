@@ -1,7 +1,12 @@
 //! A pasta `skins`, ao lado dos executáveis.
 
-use crate::{config::beside_exe, skin::Skin};
+use crate::{
+    config::{SkinSettings, beside_exe},
+    desktop::Monitor,
+    skin::Skin,
+};
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -39,17 +44,88 @@ pub fn folder() -> io::Result<PathBuf> {
     beside_exe("skins")
 }
 
-/// Cria a pasta com as skins de fábrica na primeira vez; depois ela é da pessoa.
+/// Versões antigas das skins de fábrica: se o arquivo for igual a uma delas, ninguém o editou
+/// e ele pode ser atualizado.
+const SUPERSEDED: [u64; 4] = [
+    0x83C800852BB26456,
+    0x7A561B7C246D2823,
+    0x45820B28D62FCA74,
+    0xA9A8AFD5B7E34486,
+];
+
+/// Cria a pasta com as skins de fábrica na primeira vez. Depois ela é da pessoa: só são
+/// atualizadas as de fábrica que continuam sem edição.
 pub fn ensure_folder() -> io::Result<PathBuf> {
     let folder = folder()?;
-    if !folder.exists() {
-        for (id, text) in BUILT_IN {
-            let path = folder.join(id);
+    let is_new = !folder.exists();
+    for (id, text) in BUILT_IN {
+        let path = folder.join(id);
+        let outdated = || fs::read(&path).is_ok_and(|old| SUPERSEDED.contains(&fingerprint(&old)));
+        if is_new || outdated() {
             fs::create_dir_all(path.parent().unwrap_or(&folder))?;
             fs::write(path, text)?;
         }
     }
     Ok(folder)
+}
+
+/// FNV-1a, sem contar a diferença entre quebras de linha.
+fn fingerprint(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .filter(|b| **b != b'\r')
+        .fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01B3)
+        })
+}
+
+/// Arquivo de uma skin, recusando ids que apontem para fora da pasta.
+pub fn path_of(id: &str) -> io::Result<PathBuf> {
+    if id.contains(':')
+        || id
+            .split(['/', '\\'])
+            .any(|part| part.is_empty() || part == "..")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "caminho inválido",
+        ));
+    }
+    Ok(folder()?.join(id))
+}
+
+/// Onde aparece uma skin que ainda não tem posição salva: no alto, à direita.
+pub fn first_position(monitor: &Monitor) -> [i32; 2] {
+    [
+        (monitor.work.right - 340).max(monitor.work.left),
+        monitor.work.top + 40,
+    ]
+}
+
+const POSITIONS_FILE: &str = "skins-positions.json";
+
+/// Canto superior esquerdo de cada skin, em coordenadas da tela virtual.
+pub type Positions = BTreeMap<String, [i32; 2]>;
+
+pub fn load_positions() -> Positions {
+    beside_exe(POSITIONS_FILE)
+        .and_then(fs::read_to_string)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Muda só as posições dadas, para continuar lembrando das outras skins.
+pub fn save_positions(changed: &Positions) -> io::Result<()> {
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let mut all = load_positions();
+    all.extend(changed.iter().map(|(id, at)| (id.clone(), *at)));
+    fs::write(
+        beside_exe(POSITIONS_FILE)?,
+        serde_json::to_string_pretty(&all)?,
+    )
 }
 
 pub fn list() -> io::Result<Vec<Entry>> {
@@ -62,7 +138,7 @@ pub fn list() -> io::Result<Vec<Entry>> {
 
 fn entry(root: &Path, path: &Path) -> Option<Entry> {
     let id = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
-    let skin = Skin::load(path).ok()?;
+    let skin = Skin::load(path, &SkinSettings::default()).ok()?;
     // Arquivos de variáveis também terminam em `.ini`, mas não desenham nada.
     if skin.meters.is_empty() && skin.warnings.is_empty() {
         return None;
@@ -102,7 +178,7 @@ mod tests {
     fn built_in_skins_are_fully_supported() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skins");
         for (id, _) in BUILT_IN {
-            let skin = Skin::load(&root.join(id)).unwrap();
+            let skin = Skin::load(&root.join(id), &SkinSettings::default()).unwrap();
             assert!(skin.warnings.is_empty(), "{id}: {:?}", skin.warnings);
             assert!(
                 !skin.meters.is_empty() && skin.metadata.name.is_some(),

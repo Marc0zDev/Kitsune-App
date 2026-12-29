@@ -1,9 +1,11 @@
 [package]
 name = "config-ui"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
 core-win32 = { path = "../core-win32" }
+skin-render = { path = "../skin-render" }
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow"] }
+raw-window-handle = "0.6"
 rfd = { version = "0.18.0", default-features = false }

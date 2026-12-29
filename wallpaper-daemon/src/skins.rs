@@ -1,22 +1,22 @@
 //! Skins na área de trabalho: cada uma é uma janela transparente logo acima dos ícones.
 
-mod render;
-mod sample;
-
 use crate::log::log;
-use core_win32::{Config, config::beside_exe, skin::Skin, skin_library};
-use render::{Graphics, Images};
-use sample::State;
+use core_win32::{
+    Config,
+    config::SkinSettings,
+    desktop,
+    skin::Skin,
+    skin_library::{self, Positions},
+};
+use skin_render::{Graphics, SkinView};
 use std::{
     cell::Cell,
-    collections::HashMap,
-    fs,
     time::{Duration, Instant},
 };
 use windows::{
     Win32::{
         Foundation::*,
-        Graphics::{Direct2D::ID2D1DCRenderTarget, Gdi::*},
+        Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
@@ -27,8 +27,6 @@ use windows::{
 };
 
 const SKIN_CLASS: PCWSTR = w!("Kitsune.Skin");
-/// Maior lado de uma skin, em pixels; protege contra tamanhos absurdos no `.ini`.
-const MAX_SIDE: f32 = 8192.0;
 
 pub struct Skins {
     graphics: Graphics,
@@ -45,23 +43,19 @@ impl Skins {
 
     /// Recria todas as skins ativas a partir dos arquivos.
     pub fn reload(&mut self, config: &Config) {
-        self.save_positions();
         self.windows.clear();
-        let Ok(folder) =
-            skin_library::ensure_folder().inspect_err(|e| log(&format!("pasta de skins: {e}")))
-        else {
-            return;
-        };
-        let positions = load_positions();
-        let scale = config.skins_scale.clamp(25, 400) as f32 / 100.0;
-        let mut next = work_area_corner();
+        if let Err(e) = skin_library::ensure_folder() {
+            return log(&format!("pasta de skins: {e}"));
+        }
+        let positions = skin_library::load_positions();
+        let [x, y] = desktop::monitors()
+            .first()
+            .map_or([40, 40], skin_library::first_position);
+        let mut next = POINT { x, y };
         for id in &config.skins {
-            // O id vem do config.json: não pode apontar para fora da pasta de skins.
-            if id.split(['/', '\\']).any(|part| part == "..") || id.contains(':') {
-                log(&format!("skin ignorada, caminho inválido: {id}"));
-                continue;
-            }
-            let skin = match Skin::load(&folder.join(id)) {
+            let settings = config.settings_of(id);
+            let loaded = skin_library::path_of(id).and_then(|path| Skin::load(&path, &settings));
+            let skin = match loaded {
                 Ok(skin) => skin,
                 Err(e) => {
                     log(&format!("skin {id}: {e}"));
@@ -80,7 +74,7 @@ impl Skins {
                 id.clone(),
                 skin,
                 saved.unwrap_or(next),
-                scale,
+                &settings,
                 config.skins_locked,
             );
             match created {
@@ -94,6 +88,8 @@ impl Skins {
             }
         }
         self.keep_on_desktop();
+        // Para a UI saber onde ficaram as que acabaram de aparecer.
+        self.save_positions();
     }
 
     /// Redesenha as que estão na hora; devolve quando será a próxima.
@@ -101,7 +97,8 @@ impl Skins {
         let now = Instant::now();
         for window in &mut self.windows {
             if window.next_update <= now {
-                window.next_update = now + Duration::from_millis(window.skin.update_ms);
+                window.next_update = now + Duration::from_millis(window.view.skin.update_ms);
+                window.view.sample();
                 if let Err(e) = window.draw(&self.graphics) {
                     log(&format!("skin {}: {e}", window.id));
                 }
@@ -135,34 +132,17 @@ impl Skins {
     }
 
     pub fn save_positions(&self) {
-        if self.windows.is_empty() {
-            return;
-        }
-        // Parte do que já existe, para lembrar também das skins desligadas.
-        let mut positions = load_positions();
+        let mut positions = Positions::new();
         for window in &self.windows {
             let mut rect = RECT::default();
             if unsafe { GetWindowRect(window.hwnd, &mut rect) }.is_ok() {
                 positions.insert(window.id.clone(), [rect.left, rect.top]);
             }
         }
-        let saved = serde_json::to_string_pretty(&positions)
-            .map_err(Into::into)
-            .and_then(|json| fs::write(beside_exe(POSITIONS_FILE)?, json));
-        if let Err(e) = saved {
+        if let Err(e) = skin_library::save_positions(&positions) {
             log(&format!("falha ao salvar a posição das skins: {e}"));
         }
     }
-}
-
-const POSITIONS_FILE: &str = "skins-positions.json";
-
-fn load_positions() -> HashMap<String, [i32; 2]> {
-    beside_exe(POSITIONS_FILE)
-        .and_then(fs::read_to_string)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
 }
 
 /// Entre a skin e o Progman só pode haver janelas invisíveis ou outras skins.
@@ -183,22 +163,6 @@ fn is_right_above(skin: HWND, progman: HWND) -> bool {
     false
 }
 
-fn work_area_corner() -> POINT {
-    let mut area = RECT::default();
-    let _ = unsafe {
-        SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some((&raw mut area).cast()),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    };
-    POINT {
-        x: (area.right - 340).max(area.left),
-        y: area.top + 40,
-    }
-}
-
 fn on_screen(p: POINT) -> bool {
     let inside = POINT {
         x: p.x + 20,
@@ -210,13 +174,11 @@ fn on_screen(p: POINT) -> bool {
 struct SkinWindow {
     id: String,
     hwnd: HWND,
-    skin: Skin,
-    states: Vec<State>,
-    images: Images,
-    target: ID2D1DCRenderTarget,
-    canvas: Option<Canvas>,
+    view: SkinView,
     size: SIZE,
     scale: f32,
+    opacity: u8,
+    locked: bool,
     next_update: Instant,
 }
 
@@ -226,75 +188,40 @@ impl SkinWindow {
         id: String,
         skin: Skin,
         position: POINT,
-        scale: f32,
+        settings: &SkinSettings,
         locked: bool,
     ) -> Result<Self> {
-        let hwnd = unsafe { create_window(position, locked)? };
-        // A partir daqui o `Drop` cuida da janela, mesmo se algo falhar.
-        let target = graphics.create_target().inspect_err(|_| {
-            let _ = unsafe { DestroyWindow(hwnd) };
-        })?;
+        let view = SkinView::new(graphics, skin)?;
         let mut window = Self {
-            states: skin.measures.iter().map(|_| State::default()).collect(),
             id,
-            hwnd,
-            skin,
-            images: Images::new(),
-            target,
-            canvas: None,
+            hwnd: unsafe { create_window(position, locked)? },
+            view,
             size: SIZE::default(),
-            scale,
-            // Uso de CPU e rede precisam de duas leituras: a segunda vem logo.
+            scale: settings.scale.clamp(25, 400) as f32 / 100.0,
+            opacity: (settings.opacity.clamp(10, 100) * 255 / 100) as u8,
+            locked,
             next_update: Instant::now() + Duration::from_millis(250),
         };
         window.draw(graphics)?;
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        let _ = unsafe { ShowWindow(window.hwnd, SW_SHOWNOACTIVATE) };
         Ok(window)
     }
 
     fn draw(&mut self, graphics: &Graphics) -> Result<()> {
-        let values = sample::sample(&self.skin.measures, &mut self.states);
-        let (placed, (w, h)) = render::arrange(graphics, &self.skin, &values, &mut self.images)?;
-        let side = |n: f32| (n * self.scale).ceil().clamp(1.0, MAX_SIDE) as i32;
-        self.size = SIZE {
-            cx: side(w),
-            cy: side(h),
-        };
-
-        if self.canvas.as_ref().is_none_or(|c| c.size != self.size) {
-            self.canvas = Some(Canvas::new(self.size)?);
-        }
-        let Some(canvas) = &self.canvas else {
-            return Ok(());
-        };
+        let canvas = self.view.draw(graphics, self.scale, !self.locked)?;
+        self.size = canvas.size();
         unsafe {
-            let bounds = RECT {
-                left: 0,
-                top: 0,
-                right: self.size.cx,
-                bottom: self.size.cy,
-            };
-            self.target.BindDC(canvas.dc, &bounds)?;
-            render::draw(
-                graphics,
-                &self.target,
-                &self.skin,
-                &placed,
-                &values,
-                &mut self.images,
-                self.scale,
-            )?;
             UpdateLayeredWindow(
                 self.hwnd,
                 None,
                 None,
                 Some(&self.size),
-                Some(canvas.dc),
+                Some(canvas.dc()),
                 Some(&POINT::default()),
                 COLORREF(0),
                 Some(&BLENDFUNCTION {
                     BlendOp: AC_SRC_OVER as u8,
-                    SourceConstantAlpha: 255,
+                    SourceConstantAlpha: self.opacity,
                     AlphaFormat: AC_SRC_ALPHA as u8,
                     ..Default::default()
                 }),
@@ -307,52 +234,6 @@ impl SkinWindow {
 impl Drop for SkinWindow {
     fn drop(&mut self) {
         let _ = unsafe { DestroyWindow(self.hwnd) };
-    }
-}
-
-/// Bitmap com transparência onde a skin é desenhada.
-struct Canvas {
-    dc: HDC,
-    bitmap: HBITMAP,
-    original: HGDIOBJ,
-    size: SIZE,
-}
-
-impl Canvas {
-    fn new(size: SIZE) -> Result<Self> {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: size.cx,
-                biHeight: -size.cy,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        unsafe {
-            let mut bits = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
-            let dc = CreateCompatibleDC(None);
-            let original = SelectObject(dc, bitmap.into());
-            Ok(Self {
-                dc,
-                bitmap,
-                original,
-                size,
-            })
-        }
-    }
-}
-
-impl Drop for Canvas {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.original);
-            let _ = DeleteDC(self.dc);
-            let _ = DeleteObject(self.bitmap.into());
-        }
     }
 }
 

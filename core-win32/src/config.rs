@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -28,6 +29,41 @@ pub enum TaskbarStyle {
     Acrylic,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Look {
+    /// Como a skin foi desenhada.
+    #[default]
+    Full,
+    /// Sem o painel de fundo.
+    NoBackground,
+    /// Só os textos que mostram valores.
+    NumbersOnly,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkinSettings {
+    pub look: Look,
+    /// Porcentagem.
+    pub scale: u32,
+    /// Porcentagem.
+    pub opacity: u32,
+    /// Valores que substituem os de `[Variables]`; nomes em minúsculas.
+    pub variables: BTreeMap<String, String>,
+}
+
+impl Default for SkinSettings {
+    fn default() -> Self {
+        Self {
+            look: Look::Full,
+            scale: 100,
+            opacity: 100,
+            variables: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -46,8 +82,10 @@ pub struct Config {
     pub skins: Vec<String>,
     /// Skins travadas não se movem e deixam os cliques passarem.
     pub skins_locked: bool,
-    /// Tamanho das skins, em porcentagem.
+    /// Tamanho das skins que ainda não têm ajuste próprio, em porcentagem.
     pub skins_scale: u32,
+    /// Personalização de cada skin, pelo mesmo id de `skins`.
+    pub skin_settings: BTreeMap<String, SkinSettings>,
 }
 
 impl Default for Config {
@@ -63,6 +101,7 @@ impl Default for Config {
             skins: Vec::new(),
             skins_locked: false,
             skins_scale: 100,
+            skin_settings: BTreeMap::new(),
         }
     }
 }
@@ -91,6 +130,16 @@ pub fn beside_exe(name: &str) -> io::Result<PathBuf> {
 }
 
 impl Config {
+    pub fn settings_of(&self, skin: &str) -> SkinSettings {
+        self.skin_settings
+            .get(skin)
+            .cloned()
+            .unwrap_or_else(|| SkinSettings {
+                scale: self.skins_scale,
+                ..SkinSettings::default()
+            })
+    }
+
     /// Escolhe o wallpaper e o põe no topo dos recentes.
     pub fn set_wallpaper(&mut self, path: PathBuf) {
         self.recent.retain(|p| *p != path);

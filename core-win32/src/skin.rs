@@ -2,7 +2,10 @@
 //!
 //! Não executa ações, bangs, scripts nem plugins: uma skin só lê dados e desenha.
 
-use crate::formula::{self, Expr};
+use crate::{
+    config::{Look, SkinSettings},
+    formula::{self, Expr},
+};
 use std::{
     collections::HashMap,
     fs, io,
@@ -27,8 +30,31 @@ pub struct Skin {
     pub background: Option<Color>,
     pub measures: Vec<Measure>,
     pub meters: Vec<Meter>,
+    /// Sombra nos textos, para continuarem legíveis sem o fundo.
+    pub shadow: bool,
+    /// O que a pessoa pode personalizar, na ordem do arquivo.
+    pub variables: Vec<Variable>,
     /// Recursos do Rainmeter usados pela skin e não suportados aqui.
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariableKind {
+    Color,
+    Font,
+    Number,
+    Text,
+}
+
+#[derive(Clone, Debug)]
+pub struct Variable {
+    /// Em minúsculas, como em `SkinSettings::variables`.
+    pub key: String,
+    /// Como está escrito no arquivo.
+    pub label: String,
+    /// Valor do arquivo, sem a personalização.
+    pub value: String,
+    pub kind: VariableKind,
 }
 
 #[derive(Debug)]
@@ -67,6 +93,10 @@ pub enum Coord {
 
 #[derive(Debug)]
 pub struct Meter {
+    /// Em minúsculas.
+    pub name: String,
+    /// Os invisíveis continuam ocupando lugar, porque outros podem se posicionar por eles.
+    pub visible: bool,
     pub kind: MeterKind,
     pub x: Coord,
     pub y: Coord,
@@ -140,6 +170,7 @@ pub struct Roundline {
 
 #[derive(Debug)]
 pub struct Shape {
+    pub visible: bool,
     pub geometry: Geometry,
     pub fill: Color,
     pub stroke: Color,
@@ -210,13 +241,19 @@ fn auto_scale(mut value: f64, decimals: usize) -> String {
 }
 
 impl Skin {
-    pub fn load(path: &Path) -> io::Result<Self> {
+    /// Com a personalização aplicada.
+    pub fn load(path: &Path, settings: &SkinSettings) -> io::Result<Self> {
         let folder = path.parent().unwrap_or(Path::new(""));
         let mut ini = Ini::parse(&read_text(path)?);
         let mut vars = Variables::new(folder);
         ini.include(folder, &mut vars, 0);
         vars.add(&ini);
-        Ok(Self::build(&ini, &vars, folder))
+        for (key, value) in &settings.variables {
+            vars.0.insert(key.clone(), value.clone());
+        }
+        let mut skin = Self::build(&ini, &vars, folder);
+        skin.apply_look(settings.look);
+        Ok(skin)
     }
 
     fn build(ini: &Ini, vars: &Variables, folder: &Path) -> Self {
@@ -276,6 +313,8 @@ impl Skin {
                 })
                 .collect();
             meters.push(Meter {
+                name: name.clone(),
+                visible: true,
                 kind,
                 x: section.coord("x"),
                 y: section.coord("y"),
@@ -301,8 +340,94 @@ impl Skin {
             background: general.color("solidcolor"),
             measures,
             meters,
+            shadow: false,
+            variables: customizable(ini),
             warnings,
         }
+    }
+
+    fn apply_look(&mut self, look: Look) {
+        if look == Look::Full {
+            return;
+        }
+        self.shadow = true;
+        self.background = None;
+        for (i, meter) in self.meters.iter_mut().enumerate() {
+            if look == Look::NumbersOnly {
+                meter.background = None;
+                meter.visible =
+                    matches!(meter.kind, MeterKind::Text(_)) && !meter.measures.is_empty();
+            } else if i == 0 || is_background_name(&meter.name) {
+                hide_panel(meter);
+            }
+        }
+    }
+}
+
+fn is_background_name(name: &str) -> bool {
+    ["background", "fundo", "panel", "painel", "backdrop"]
+        .iter()
+        .any(|word| name.contains(word))
+        || name == "bg"
+        || name.ends_with("bg")
+}
+
+/// Esconde o painel de um meter de fundo, mas não os enfeites que vêm junto com ele.
+fn hide_panel(meter: &mut Meter) {
+    let named = is_background_name(&meter.name);
+    match &mut meter.kind {
+        MeterKind::Shape(shapes) => {
+            let area = |s: &Shape| match s.geometry {
+                Geometry::Rectangle { w, h, .. } => w * h,
+                _ => 0.0,
+            };
+            let largest = shapes.iter().map(area).fold(0.0, f32::max);
+            for shape in shapes {
+                // Molduras e camadas do painel têm quase o mesmo tamanho dele.
+                if largest > 0.0 && area(shape) >= largest * 0.7 {
+                    shape.visible = false;
+                }
+            }
+        }
+        MeterKind::Image { path, .. } if named || path.is_none() => meter.visible = false,
+        _ if named => meter.background = None,
+        _ => {}
+    }
+}
+
+/// Variáveis simples; as que são fórmulas ou citam outras ficam de fora.
+fn customizable(ini: &Ini) -> Vec<Variable> {
+    let keys = ini
+        .sections
+        .iter()
+        .find(|(name, _)| name == "variables")
+        .map(|(_, keys)| keys);
+    keys.into_iter()
+        .flatten()
+        .filter(|(key, value)| {
+            !key.starts_with('@') && !value.contains('#') && !value.starts_with('(')
+        })
+        .map(|(key, value)| Variable {
+            key: key.clone(),
+            label: ini.labels.get(key).unwrap_or(key).replace('_', " "),
+            value: value.clone(),
+            kind: variable_kind(key, value),
+        })
+        .collect()
+}
+
+fn variable_kind(key: &str, value: &str) -> VariableKind {
+    let has = |words: &[&str]| words.iter().any(|word| key.contains(word));
+    if has(&["font", "fonte"]) && parse_number(value).is_none() {
+        VariableKind::Font
+    } else if parse_color(value).is_some()
+        && (value.contains(',') || has(&["color", "colour", "cor"]))
+    {
+        VariableKind::Color
+    } else if parse_number(value).is_some() {
+        VariableKind::Number
+    } else {
+        VariableKind::Text
     }
 }
 
@@ -435,6 +560,7 @@ fn parse_shape(text: &str) -> Option<Shape> {
         _ => return None,
     };
     let mut shape = Shape {
+        visible: true,
         geometry,
         fill: Color([255, 255, 255, 255]),
         stroke: Color([0, 0, 0, 255]),
@@ -479,7 +605,7 @@ fn parse_number(text: &str) -> Option<f32> {
 }
 
 /// `R,G,B[,A]` ou `RRGGBB[AA]`.
-fn parse_color(text: &str) -> Option<Color> {
+pub fn parse_color(text: &str) -> Option<Color> {
     let text = text.trim();
     let mut color = [0, 0, 0, 255];
     if text.contains(',') {
@@ -557,6 +683,8 @@ fn read_text(path: &Path) -> io::Result<String> {
 #[derive(Default)]
 struct Ini {
     sections: Vec<(String, Vec<(String, String)>)>,
+    /// Grafia original de cada chave.
+    labels: HashMap<String, String>,
 }
 
 impl Ini {
@@ -577,7 +705,11 @@ impl Ini {
                     .and_then(|v| v.strip_suffix('"'))
                     .filter(|v| !v.contains('"'))
                     .unwrap_or(value);
-                ini.set(i, key.trim().to_lowercase(), value.into(), false);
+                let key = key.trim();
+                ini.labels
+                    .entry(key.to_lowercase())
+                    .or_insert_with(|| key.into());
+                ini.set(i, key.to_lowercase(), value.into(), false);
             }
         }
         ini
@@ -627,6 +759,7 @@ impl Ini {
             };
             let mut included = Self::parse(&text);
             included.include(folder, vars, depth + 1);
+            self.labels.extend(included.labels);
             for (name, keys) in included.sections {
                 let index = self.section_index(&name);
                 for (key, value) in keys {
@@ -848,6 +981,49 @@ mod tests {
         assert_eq!(shape.fill, Color([255, 0, 0, 128]));
         assert_eq!(parse_color("300,0,0"), Some(Color([255, 0, 0, 255])));
         assert_eq!(parse_color("éééé"), None);
+    }
+
+    #[test]
+    fn looks_hide_the_panel_but_keep_the_layout() {
+        let text = "[Back]\nMeter=Shape\nShape=Rectangle 0,0,100,50\nShape2=Rectangle 5,5,4,40\n[Label]\nMeter=String\nText=CPU\n[Value]\nMeter=String\nMeasureName=M\nX=5R\n[M]\nMeasure=CPU";
+        let mut skin = build(text);
+        skin.apply_look(Look::NoBackground);
+        let MeterKind::Shape(shapes) = &skin.meters[0].kind else {
+            panic!()
+        };
+        assert_eq!(
+            shapes.iter().map(|s| s.visible).collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert!(skin.shadow && skin.meters.iter().all(|m| m.visible));
+
+        let mut skin = build(text);
+        skin.apply_look(Look::NumbersOnly);
+        assert_eq!(
+            skin.meters.iter().map(|m| m.visible).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+    }
+
+    #[test]
+    fn lists_customizable_variables() {
+        let skin = build(
+            "[Variables]\nCor_Principal=255,0,0\nFonte=Arial\nTamanho=12\nNome=oi\nW=(1+2)\nZ=#W#",
+        );
+        let list: Vec<_> = skin
+            .variables
+            .iter()
+            .map(|v| (v.label.as_str(), v.kind))
+            .collect();
+        assert_eq!(
+            list,
+            [
+                ("Cor Principal", VariableKind::Color),
+                ("Fonte", VariableKind::Font),
+                ("Tamanho", VariableKind::Number),
+                ("Nome", VariableKind::Text),
+            ]
+        );
     }
 
     #[test]

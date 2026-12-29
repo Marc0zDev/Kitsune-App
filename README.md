@@ -6,8 +6,9 @@ skins no formato do Rainmeter e estilo da barra de tarefas.
 | Pacote | O que faz |
 | --- | --- |
 | `core-win32` | Camada atrás dos ícones, barra de tarefas, tela cheia, `config.json`, leitor de skins e miniaturas |
+| `skin-render` | Lê os valores e desenha as skins; usado pelo daemon e pela prévia, que por isso ficam iguais |
 | `wallpaper-daemon` | Roda em segundo plano com ícone na bandeja; toca o vídeo ou mostra a imagem e desenha as skins |
-| `config-ui` | Janela em egui: salva o `config.json`, avisa (ou inicia) o daemon e fecha |
+| `config-ui` | Janela em egui com a prévia da área de trabalho: salva o `config.json` e avisa (ou inicia) o daemon |
 
 ## Usar
 
@@ -23,6 +24,11 @@ Se o linker der `LNK1104`, o caminho da pasta é longo demais (limite de 260 car
 mova o projeto para um caminho curto ou defina `CARGO_TARGET_DIR`.
 
 ## Skins
+
+Na aba Skins, "Personalizar" muda cada uma separadamente: visual completo, sem fundo ou só os
+números, tamanho, opacidade e tudo o que estiver em `[Variables]` no `.ini` (cores, fontes,
+números e textos). O arquivo da skin não é alterado: os ajustes ficam no `config.json`. Na
+prévia, arraste as skins ou use as setas do teclado (com Shift, de 1 em 1 pixel).
 
 Coloque a pasta da skin em `skins` e clique em "Atualizar lista". Depois de editar um `.ini`,
 "Aplicar" recarrega. As skins em `skins/Kitsune` servem de exemplo.
@@ -43,4 +49,5 @@ Não há suporte a plugins, WebParser, scripts Lua, ações de clique, bangs nem
   ignorar os fundos Transparente, Desfoque e Acrílico. A opacidade usa uma API documentada.
 - Lively, Wallpaper Engine e TranslucentTB disputam os mesmos recursos: feche-os antes.
 - O mesmo wallpaper aparece em todos os monitores.
+- Na prévia, vídeos aparecem parados e a barra de tarefas é uma aproximação.
 - A pausa automática considera só a janela em foco.

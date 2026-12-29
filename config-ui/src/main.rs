@@ -2,19 +2,28 @@
 #![windows_subsystem = "windows"]
 
 mod pages;
+mod stage;
 mod theme;
 mod thumbnails;
 
-use core_win32::{Config, config::beside_exe, icon, ipc, skin_library};
+use core_win32::{
+    Config,
+    config::beside_exe,
+    desktop, icon, ipc,
+    skin_library::{self, Positions},
+};
 use eframe::egui::{self, RichText};
-use std::process::Command;
-use thumbnails::Thumbnails;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use stage::Stage;
+use std::{path::PathBuf, process::Command, time::Instant};
+use theme::Palette;
+use thumbnails::{Thumbnail, Thumbnails};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 640.0])
-            .with_min_inner_size([720.0, 480.0])
+            .with_inner_size([1140.0, 720.0])
+            .with_min_inner_size([860.0, 540.0])
             .with_icon(egui::IconData {
                 rgba: icon::rgba(64),
                 width: 64,
@@ -27,7 +36,7 @@ fn main() -> eframe::Result {
         "Kitsune",
         options,
         Box::new(|cc| {
-            theme::apply(&cc.egui_ctx);
+            theme::setup(&cc.egui_ctx);
             Ok(Box::new(ConfigApp::new(&cc.egui_ctx)))
         }),
     )
@@ -45,30 +54,60 @@ struct ConfigApp {
     /// Como está no disco, para saber se há algo a aplicar.
     saved: Config,
     page: Page,
+    stage: Stage,
     logo: egui::TextureHandle,
     thumbnails: Thumbnails,
+    windows_wallpaper: Option<PathBuf>,
     skins: Vec<skin_library::Entry>,
+    selected_skin: Option<String>,
+    mood: Mood,
     /// Mensagem do rodapé e se ela é um erro.
     message: Option<(String, bool)>,
 }
 
+/// Transição da paleta quando o wallpaper muda.
+struct Mood {
+    from: Palette,
+    to: Palette,
+    start: Instant,
+    animated: bool,
+    /// Última paleta aplicada.
+    shown: Option<Palette>,
+}
+
+const MOOD_SECONDS: f32 = 0.45;
+
 impl ConfigApp {
     fn new(ctx: &egui::Context) -> Self {
-        let (config, message) = match Config::load() {
+        let (mut config, message) = match Config::load() {
             Ok(config) => (config, None),
             Err(e) => {
                 let text = format!("config.json inválido, mostrando o padrão: {e}");
                 (Config::default(), Some((text, true)))
             }
         };
-        let logo = egui::ColorImage::from_rgba_unmultiplied([96, 96], &icon::rgba(96));
+        // Configurações antigas não guardavam os recentes.
+        if config.recent.is_empty() {
+            config.recent.extend(config.wallpaper_path.clone());
+        }
+        let palette = Palette::new(None);
         let mut app = Self {
             saved: config.clone(),
             config,
             page: Page::Wallpaper,
-            logo: ctx.load_texture("logo", logo, egui::TextureOptions::LINEAR),
+            stage: Stage::new(),
+            logo: ctx.load_texture("logo", fox(palette), egui::TextureOptions::LINEAR),
             thumbnails: Thumbnails::new(ctx.clone()),
+            windows_wallpaper: desktop::windows_wallpaper(),
             skins: Vec::new(),
+            selected_skin: None,
+            mood: Mood {
+                from: palette,
+                to: palette,
+                start: Instant::now(),
+                animated: desktop::animations_enabled(),
+                shown: None,
+            },
             message,
         };
         app.refresh_skins();
@@ -82,10 +121,15 @@ impl ConfigApp {
         }
     }
 
+    fn has_changes(&self) -> bool {
+        self.config != self.saved || !self.stage.moved.is_empty()
+    }
+
     fn apply(&mut self) -> bool {
-        match save_and_notify(&self.config) {
+        match save_and_notify(&self.config, &self.stage.moved) {
             Ok(()) => {
                 self.saved = self.config.clone();
+                self.stage.applied();
                 self.message = Some(("Aplicado.".into(), false));
                 true
             }
@@ -96,86 +140,161 @@ impl ConfigApp {
         }
     }
 
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.image((self.logo.id(), egui::vec2(36.0, 36.0)));
-            ui.label(
-                RichText::new("Kitsune")
-                    .size(20.0)
-                    .strong()
-                    .color(theme::TEXT),
-            );
-        });
-        ui.add_space(20.0);
-        for (page, label) in [
-            (Page::Wallpaper, "Wallpaper"),
-            (Page::Skins, "Skins"),
-            (Page::Taskbar, "Barra de tarefas"),
-        ] {
-            if theme::nav_item(ui, self.page == page, label).clicked() {
-                self.page = page;
+    /// Leva a paleta em direção à cor do wallpaper mostrado.
+    fn update_mood(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let shown = self.config.wallpaper_path.clone();
+        let target = match shown.or_else(|| self.windows_wallpaper.clone()) {
+            None => Palette::new(None),
+            Some(path) => match self.thumbnails.get(&path) {
+                Thumbnail::Loading => self.mood.to,
+                Thumbnail::Failed => Palette::new(None),
+                Thumbnail::Ready(_, tint) => Palette::new(Some(tint.unwrap_or(theme::BONE))),
+            },
+        };
+        let mood = &mut self.mood;
+        if target != mood.to {
+            mood.from = mood.shown.unwrap_or(mood.to);
+            mood.to = target;
+            mood.start = Instant::now();
+            self.logo.set(fox(target), egui::TextureOptions::LINEAR);
+        }
+        let mut t = mood.start.elapsed().as_secs_f32() / MOOD_SECONDS;
+        if t >= 1.0 || !mood.animated {
+            t = 1.0;
+        } else {
+            ctx.request_repaint();
+        }
+        let palette = mood.from.lerp(&mood.to, 1.0 - (1.0 - t).powi(3));
+        if mood.shown != Some(palette) {
+            mood.shown = Some(palette);
+            palette.apply(ctx);
+            if let Ok(handle) = frame.window_handle()
+                && let RawWindowHandle::Win32(handle) = handle.as_raw()
+            {
+                let [r, g, b, _] = palette.ground.to_array();
+                desktop::set_caption_color(handle.hwnd.get(), [r, g, b]);
             }
         }
     }
 
-    fn footer(&mut self, ui: &mut egui::Ui) {
+    fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            if let Some((text, is_error)) = &self.message {
-                let color = if *is_error {
-                    theme::ERROR
-                } else {
-                    theme::MUTED
+            ui.image((self.logo.id(), egui::vec2(32.0, 32.0)));
+            ui.label(RichText::new("Kitsune").font(theme::title_font(22.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (page, label) in [
+                    (Page::Taskbar, "Barra de tarefas"),
+                    (Page::Skins, "Skins"),
+                    (Page::Wallpaper, "Wallpaper"),
+                ] {
+                    if theme::tab(ui, self.page == page, label).clicked() {
+                        self.page = page;
+                    }
+                }
+            });
+        });
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if theme::primary_button(ui, "Aplicar e fechar").clicked() && self.apply() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            if theme::button(ui, "Aplicar").clicked() {
+                self.apply();
+            }
+            let changed = self.has_changes();
+            if changed && theme::quiet_button(ui, "Descartar").clicked() {
+                self.config = self.saved.clone();
+                self.stage.moved.clear();
+                self.message = None;
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let muted = Palette::of(ui.ctx()).muted;
+                let (text, color) = match &self.message {
+                    Some((text, true)) => (text.as_str(), theme::ERROR),
+                    _ if changed => ("Por enquanto, só na prévia.", muted),
+                    Some((text, false)) => (text.as_str(), muted),
+                    None => return,
                 };
                 ui.add(egui::Label::new(RichText::new(text).color(color)).truncate());
-            } else if self.config != self.saved {
-                ui.label(RichText::new("Há mudanças não aplicadas.").color(theme::MUTED));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::primary_button(ui, "Aplicar e fechar").clicked() && self.apply() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                if theme::button(ui, "Aplicar").clicked() {
-                    self.apply();
-                }
             });
         });
     }
 }
 
-impl eframe::App for ConfigApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.accept_dropped_file(ui.ctx());
-        let before = self.config.clone();
+fn fox(palette: Palette) -> egui::ColorImage {
+    let [r, g, b, _] = palette.accent.to_array();
+    egui::ColorImage::from_rgba_unmultiplied([96, 96], &icon::tinted(96, [r, g, b]))
+}
 
-        egui::Panel::left("sidebar")
-            .exact_size(190.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(16.0))
-            .show(ui, |ui| self.sidebar(ui));
+impl eframe::App for ConfigApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.accept_dropped_file(ui.ctx());
+        self.update_mood(ui.ctx(), frame);
+        let palette = Palette::of(ui.ctx());
+        let before = self.config.clone();
+        // Aparece atrás dos cantos arredondados do painel.
+        ui.painter().rect_filled(ui.max_rect(), 0.0, palette.ground);
+        let bar = egui::Frame::new()
+            .fill(palette.ground)
+            .inner_margin(egui::Margin::symmetric(24, 0));
+
+        egui::Panel::top("header")
+            .exact_size(58.0)
+            .show_separator_line(false)
+            .frame(bar)
+            .show(ui, |ui| self.header(ui));
         egui::Panel::bottom("footer")
-            .exact_size(64.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::SIDEBAR)
-                    .inner_margin(egui::Margin::symmetric(24, 0)),
-            )
+            .exact_size(60.0)
+            .show_separator_line(false)
+            .frame(bar)
             .show(ui, |ui| self.footer(ui));
-        egui::CentralPanel::default()
+        egui::Panel::right("controls")
+            .exact_size(350.0)
+            .resizable(false)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BACKGROUND)
-                    .inner_margin(24.0),
+                    .fill(palette.panel)
+                    .corner_radius(egui::CornerRadius {
+                        nw: 14,
+                        sw: 14,
+                        ..Default::default()
+                    })
+                    .inner_margin(egui::Margin {
+                        left: 20,
+                        right: 12,
+                        top: 18,
+                        bottom: 12,
+                    }),
             )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
+                    .id_salt(self.page as u8)
                     .auto_shrink(false)
-                    .show(ui, |ui| match self.page {
-                        Page::Wallpaper => self.wallpaper_page(ui),
-                        Page::Skins => self.skins_page(ui),
-                        Page::Taskbar => self.taskbar_page(ui),
+                    .show(ui, |ui| {
+                        // Espaço para a barra de rolagem não cobrir os controles.
+                        ui.set_max_width(ui.available_width() - 10.0);
+                        match self.page {
+                            Page::Wallpaper => self.wallpaper_page(ui),
+                            Page::Skins => self.skins_page(ui),
+                            Page::Taskbar => self.taskbar_page(ui),
+                        }
                     });
             });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.ground)
+                    .inner_margin(egui::Margin {
+                        left: 24,
+                        right: 24,
+                        top: 4,
+                        bottom: 4,
+                    }),
+            )
+            .show(ui, |ui| self.show_stage(ui));
 
         // Um "Aplicado." antigo não vale mais depois de uma mudança.
         if self.config != before && self.message.as_ref().is_some_and(|(_, is_error)| !is_error) {
@@ -184,8 +303,9 @@ impl eframe::App for ConfigApp {
     }
 }
 
-fn save_and_notify(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
+fn save_and_notify(config: &Config, moved: &Positions) -> Result<(), Box<dyn std::error::Error>> {
     config.save()?;
+    skin_library::save_positions(moved)?;
     if !ipc::notify_reload()? {
         let daemon = beside_exe("wallpaper-daemon.exe")?;
         Command::new(&daemon)

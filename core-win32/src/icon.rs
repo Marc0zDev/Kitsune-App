@@ -29,8 +29,12 @@ const LAYERS: [(&[Point], [u8; 3]); 8] = [
     (&[(27.0, 53.0), (37.0, 53.0), (32.0, 61.0)], DARK),
 ];
 
-/// RGBA com alfa não pré-multiplicado, `size` x `size`.
 pub fn rgba(size: u32) -> Vec<u8> {
+    tinted(size, ORANGE)
+}
+
+/// RGBA com alfa não pré-multiplicado, `size` x `size`, com a pelagem na cor `fur`.
+pub fn tinted(size: u32, fur: [u8; 3]) -> Vec<u8> {
     const SAMPLES: u32 = 4;
     let step = 64.0 / (size * SAMPLES) as f32;
     let mut out = Vec::with_capacity((size * size * 4) as usize);
@@ -41,6 +45,7 @@ pub fn rgba(size: u32) -> Vec<u8> {
                 let px = ((x * SAMPLES + i % SAMPLES) as f32 + 0.5) * step;
                 let py = ((y * SAMPLES + i / SAMPLES) as f32 + 0.5) * step;
                 if let Some((_, color)) = LAYERS.iter().rev().find(|(p, _)| contains(p, (px, py))) {
+                    let color = if *color == ORANGE { &fur } else { color };
                     hits += 1;
                     for (total, channel) in sum.iter_mut().zip(color) {
                         *total += u32::from(*channel);

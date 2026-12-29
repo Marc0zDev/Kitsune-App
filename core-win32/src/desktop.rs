@@ -1,7 +1,11 @@
 //! Localiza a camada entre o papel de parede e os ícones e prende uma janela nela.
 
 use windows::{
-    Win32::{Foundation::*, Graphics::Gdi::MapWindowPoints, UI::WindowsAndMessaging::*},
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        UI::WindowsAndMessaging::*,
+    },
     core::{BOOL, Result, w},
 };
 
@@ -120,4 +124,80 @@ impl DesktopLayer {
             Ok(())
         }
     }
+}
+
+/// Monitor em coordenadas da tela virtual.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Monitor {
+    pub rect: RECT,
+    /// Sem a barra de tarefas.
+    pub work: RECT,
+    pub primary: bool,
+}
+
+/// O principal vem primeiro.
+pub fn monitors() -> Vec<Monitor> {
+    unsafe extern "system" fn push(handle: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            if GetMonitorInfoW(handle, &mut info).as_bool() {
+                (*(out.0 as *mut Vec<Monitor>)).push(Monitor {
+                    rect: info.rcMonitor,
+                    work: info.rcWork,
+                    primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+                });
+            }
+        }
+        true.into()
+    }
+    let mut list: Vec<Monitor> = Vec::new();
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(push), LPARAM(&raw mut list as isize)) };
+    list.sort_by_key(|m| (!m.primary, m.rect.left, m.rect.top));
+    list
+}
+
+/// Preferência do Windows por animações na interface.
+pub fn animations_enabled() -> bool {
+    let mut on = BOOL(1);
+    let _ = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut on).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    on.as_bool()
+}
+
+/// Papel de parede do próprio Windows, que aparece quando o Kitsune não tem um.
+pub fn windows_wallpaper() -> Option<std::path::PathBuf> {
+    let mut path = [0u16; 1024];
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            path.len() as u32,
+            Some(path.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+    }
+    let length = path.iter().position(|c| *c == 0)?;
+    (length > 0).then(|| String::from_utf16_lossy(&path[..length]).into())
+}
+
+/// Pinta a barra de título; versões sem suporte ignoram.
+pub fn set_caption_color(window: isize, [r, g, b]: [u8; 3]) {
+    let color = COLORREF(u32::from_le_bytes([r, g, b, 0]));
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            HWND(window as _),
+            DWMWA_CAPTION_COLOR,
+            (&raw const color).cast(),
+            size_of::<COLORREF>() as u32,
+        )
+    };
 }
