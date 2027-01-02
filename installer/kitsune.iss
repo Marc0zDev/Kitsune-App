@@ -41,6 +41,9 @@ Name: "{autodesktop}\Kitsune"; Filename: "{app}\config-ui.exe"; IconFilename: "{
 
 [Run]
 Filename: "{app}\config-ui.exe"; Description: "{cm:LaunchProgram,Kitsune}"; Flags: nowait postinstall skipifsilent
+; A atualização feita pelo app fecha tudo e precisa devolver como estava.
+Filename: "{app}\wallpaper-daemon.exe"; Flags: nowait; Check: DaemonWasRunning
+Filename: "{app}\config-ui.exe"; Flags: nowait; Check: ShouldReopen
 
 ; A configuração e as skins ficam, para uma reinstalação encontrar tudo.
 [UninstallDelete]
@@ -48,6 +51,19 @@ Type: files; Name: "{app}\daemon.log"
 Type: files; Name: "{app}\lock-screen.png"
 
 [Code]
+var
+  WasRunning: Boolean;
+
+function DaemonWasRunning: Boolean;
+begin
+  Result := WasRunning;
+end;
+
+function ShouldReopen: Boolean;
+begin
+  Result := ExpandConstant('{param:REABRIR|0}') = '1';
+end;
+
 { Pede ao daemon para sair, o que também devolve a barra de tarefas ao normal. }
 function StopDaemon: Boolean;
 var
@@ -65,6 +81,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  WasRunning := CheckForMutexes('Local\Kitsune.Daemon');
   if not StopDaemon then
     Result := 'Feche o Kitsune pelo ícone na bandeja e tente de novo.';
 end;

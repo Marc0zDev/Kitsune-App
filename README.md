@@ -40,6 +40,11 @@ O trabalho do dia a dia fica na branch `develop`. Para lançar uma versão:
    artefatos da execução; se a versão já foi publicada, ele falha e avisa.
 3. Faça o merge. O Actions cria a tag `vX.Y.Z` e publica o release com o instalador.
 
+Ao abrir, o Kitsune consulta o último release no GitHub e, se houver um mais novo, mostra
+"Atualizar para x.y.z" ao lado do nome. Um clique baixa o instalador, atualiza na mesma pasta e
+reabre o app. Por isso o repositório precisa continuar público e o instalador precisa manter o
+nome `Kitsune-Setup-x.y.z.exe`.
+
 Para gerar o instalador neste computador, com o [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 compile com `cargo build --release` e rode `ISCC /DAppVersion=x.y.z installer\kitsune.iss`. Ele sai
 em `dist`. A instalação é só para o usuário atual, não pede administrador, e desinstalar mantém a

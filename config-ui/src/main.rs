@@ -7,6 +7,7 @@ mod pages;
 mod stage;
 mod theme;
 mod thumbnails;
+mod update;
 
 use core_win32::{
     Config, MonitorWallpaper,
@@ -25,6 +26,7 @@ use std::{
 };
 use theme::Palette;
 use thumbnails::{Thumbnail, Thumbnails};
+use update::{State, Updater};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -69,6 +71,7 @@ struct ConfigApp {
     selected_skin: Option<String>,
     gallery: Gallery,
     mood: Mood,
+    updater: Updater,
     /// Mensagem do rodapé e se ela é um erro.
     message: Option<(String, bool)>,
 }
@@ -120,6 +123,7 @@ impl ConfigApp {
                 animated: desktop::animations_enabled(),
                 shown: None,
             },
+            updater: Updater::new(ctx.clone()),
             message,
         };
         app.refresh_skins();
@@ -199,6 +203,8 @@ impl ConfigApp {
         ui.horizontal_centered(|ui| {
             ui.image((self.logo.id(), egui::vec2(32.0, 32.0)));
             ui.label(RichText::new("Kitsune").font(theme::title_font(22.0)));
+            ui.add_space(8.0);
+            self.update_button(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for (page, label) in [
                     (Page::Taskbar, "Barra de tarefas"),
@@ -211,6 +217,45 @@ impl ConfigApp {
                 }
             });
         });
+    }
+
+    fn update_button(&mut self, ui: &mut egui::Ui) {
+        match self.updater.state.clone() {
+            State::Idle => {}
+            State::Available(version) => {
+                let button = theme::button(ui, &format!("Atualizar para {version}"));
+                if button
+                    .on_hover_text("Baixa, instala e abre o Kitsune de novo")
+                    .clicked()
+                {
+                    self.updater.download(version);
+                }
+            }
+            State::Downloading => {
+                theme::note(ui, "Baixando a atualização…");
+            }
+            State::Ready(_) => {
+                theme::note(ui, "Aplique ou descarte as mudanças para atualizar.");
+            }
+        }
+    }
+
+    /// Instala assim que o download termina e não há nada que se perderia ao fechar.
+    fn advance_update(&mut self, ctx: &egui::Context) {
+        if let Some(error) = self.updater.poll() {
+            self.message = Some((error, true));
+        }
+        if let State::Ready(setup) = &self.updater.state
+            && !self.has_changes()
+        {
+            match update::install(setup) {
+                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => {
+                    self.message = Some((format!("Não foi possível atualizar: {e}"), true));
+                }
+            }
+            self.updater.state = State::Idle;
+        }
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
@@ -250,6 +295,11 @@ fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
 }
 
 impl eframe::App for ConfigApp {
+    /// Roda mesmo com a janela minimizada, para o download não ficar parado no fim.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.advance_update(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.accept_dropped_file(ui.ctx());
         self.update_mood(ui.ctx(), frame);
