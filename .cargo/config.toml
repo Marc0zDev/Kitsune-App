@@ -1,0 +1,3 @@
+# Embute o runtime do Visual C++, que nem todo Windows tem instalado.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,86 @@
+# PR para a main: testa e gera o instalador, que fica nos artefatos da execução.
+# Merge na main: gera de novo, cria a tag vX.Y.Z e publica o release com o instalador.
+name: Versão
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: versao-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compilar:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      versao: ${{ steps.versao.outputs.versao }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Atualizar o Rust
+        run: rustup update stable --no-self-update
+
+      - name: Ler a versão e conferir se ela é nova
+        id: versao
+        run: |
+          $versao = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
+          if (-not $versao) { exit 1 }
+          $tag = git ls-remote --tags origin "refs/tags/v$versao"
+          if ($LASTEXITCODE) { exit 1 }
+          if ($tag) {
+            echo "::error file=Cargo.toml::A versão $versao já foi publicada. Aumente a version em [workspace.package]."
+            exit 1
+          }
+          "versao=$versao" >> $env:GITHUB_OUTPUT
+
+      - name: Formatação
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Testes
+        run: cargo test --workspace --locked
+
+      - name: Compilar
+        run: cargo build --release --locked
+
+      - name: Gerar o instalador
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --version 6.7.3 -y --no-progress }
+          & $iscc "/DAppVersion=${{ steps.versao.outputs.versao }}" installer\kitsune.iss
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: instalador
+          path: dist/Kitsune-Setup-*.exe
+          if-no-files-found: error
+
+  publicar:
+    if: github.event_name == 'push'
+    needs: compilar
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: instalador
+
+      - name: Criar a tag e o release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.compilar.outputs.versao }}
+        run: >-
+          gh release create "$TAG" Kitsune-Setup-*.exe
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          --title "Kitsune $TAG" --generate-notes

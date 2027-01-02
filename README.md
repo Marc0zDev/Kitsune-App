@@ -30,6 +30,21 @@ Requisitos: Rust `stable-x86_64-pc-windows-msvc`, MSVC e Windows 11 SDK.
 Se o linker der `LNK1104`, o caminho da pasta é longo demais (limite de 260 caracteres):
 mova o projeto para um caminho curto ou defina `CARGO_TARGET_DIR`.
 
+## Versões e instalador
+
+O trabalho do dia a dia fica na branch `develop`. Para lançar uma versão:
+
+1. Aumente `version` em `[workspace.package]`, no `Cargo.toml`, e rode `cargo build` para
+   atualizar o `Cargo.lock`.
+2. Abra um PR de `develop` para `main`. O GitHub Actions testa, compila e deixa o instalador nos
+   artefatos da execução; se a versão já foi publicada, ele falha e avisa.
+3. Faça o merge. O Actions cria a tag `vX.Y.Z` e publica o release com o instalador.
+
+Para gerar o instalador neste computador, com o [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+compile com `cargo build --release` e rode `ISCC /DAppVersion=x.y.z installer\kitsune.iss`. Ele sai
+em `dist`. A instalação é só para o usuário atual, não pede administrador, e desinstalar mantém a
+configuração e as skins.
+
 ## Skins
 
 Na aba Skins, "Adicionar skin" abre a galeria: clique numa para pôr na tela. O seletor "Ajustando"
