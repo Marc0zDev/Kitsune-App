@@ -5,7 +5,7 @@ use crate::{
     theme::{self, Palette, heading, note, row, segmented, toggle_row},
 };
 use core_win32::{
-    Fit, Look, SkinSettings, TaskbarStyle,
+    Fit, Look, MonitorWallpaper, SkinSettings, Spread, TaskbarStyle,
     config::{IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, is_image, is_video},
     skin::{Color, Variable, VariableKind, parse_color},
     skin_library,
@@ -17,7 +17,35 @@ use std::{ffi::OsStr, path::PathBuf, process::Command};
 
 impl ConfigApp {
     pub fn wallpaper_page(&mut self, ui: &mut Ui) {
-        let current = self.config.wallpaper_path.clone();
+        if self.stage.monitors.len() > 1 {
+            heading(ui, "Nos monitores");
+            segmented(
+                ui,
+                &mut self.config.spread,
+                &[
+                    (Spread::Repeat, "Repetir"),
+                    (Spread::Extend, "Estender"),
+                    (Spread::Each, "Um em cada"),
+                ],
+            );
+            match self.config.spread {
+                Spread::Repeat => note(ui, "O mesmo wallpaper, inteiro, em cada monitor."),
+                Spread::Extend => note(ui, "Um wallpaper só, atravessando todos os monitores."),
+                Spread::Each => note(
+                    ui,
+                    "Escolha o monitor embaixo da prévia. Com vários vídeos, só um tem som.",
+                ),
+            };
+            ui.add_space(10.0);
+            if self.config.spread == Spread::Each {
+                heading(ui, &format!("Monitor {}", self.stage.monitor + 1));
+            }
+        }
+
+        let monitor = self.stage.monitor_id();
+        let before = self.config.wallpaper_of(&monitor);
+        let mut chosen = before.clone();
+        let current = before.wallpaper_path.clone();
         match current.as_ref().and_then(|p| p.file_stem()) {
             Some(name) => {
                 let name = RichText::new(name.to_string_lossy()).font(theme::title_font(17.0));
@@ -32,10 +60,11 @@ impl ConfigApp {
             if theme::button(ui, "Escolher vídeo ou imagem").clicked()
                 && let Some(path) = pick_file()
             {
-                self.config.set_wallpaper(path);
+                self.config.remember(path.clone());
+                chosen.wallpaper_path = Some(path);
             }
             if current.is_some() && theme::quiet_button(ui, "Remover").clicked() {
-                self.config.wallpaper_path = None;
+                chosen.wallpaper_path = None;
             }
         });
         note(ui, "Você também pode arrastar um arquivo para esta janela.");
@@ -44,7 +73,7 @@ impl ConfigApp {
         heading(ui, "Ajuste à tela");
         segmented(
             ui,
-            &mut self.config.fit,
+            &mut chosen.fit,
             &[
                 (Fit::Cover, "Preencher"),
                 (Fit::Contain, "Inteiro"),
@@ -52,7 +81,7 @@ impl ConfigApp {
             ],
         );
         // Som e pausa só existem para vídeos.
-        if current.is_some_and(|path| is_video(&path)) {
+        if current.as_ref().is_some_and(|path| is_video(path)) {
             toggle_row(ui, &mut self.config.muted, "Sem som");
             toggle_row(
                 ui,
@@ -64,11 +93,57 @@ impl ConfigApp {
         if !self.config.recent.is_empty() {
             ui.add_space(10.0);
             heading(ui, "Usados há pouco");
-            self.recent_grid(ui);
+            self.recent_grid(ui, &mut chosen);
+        }
+        if chosen != before {
+            self.config.set_wallpaper_of(&monitor, chosen);
+        }
+
+        ui.add_space(10.0);
+        self.lock_screen_section(ui, current);
+    }
+
+    fn lock_screen_section(&mut self, ui: &mut Ui, wallpaper: Option<PathBuf>) {
+        heading(ui, "Tela de bloqueio");
+        match self.lock_screen.clone() {
+            Some(path) => {
+                let width = ui.available_width();
+                let size = vec2(width, width * 9.0 / 16.0);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                self.paint_thumbnail(ui, rect, &path, Fit::Cover, 6.0);
+                if is_video(&path) {
+                    note(ui, "O Windows não aceita vídeo aqui: fica uma imagem dele.");
+                }
+            }
+            None => {
+                note(
+                    ui,
+                    "Escolha um arquivo para trocar a tela de bloqueio ao aplicar.",
+                );
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if wallpaper.is_some() && theme::button(ui, "Usar este wallpaper").clicked() {
+                self.lock_screen = wallpaper;
+            }
+            if theme::button(ui, "Escolher outro").clicked()
+                && let Some(path) = pick_file()
+            {
+                self.lock_screen = Some(path);
+            }
+            if self.lock_screen.is_some() && theme::quiet_button(ui, "Desistir").clicked() {
+                self.lock_screen = None;
+            }
+        });
+        if self.lock_screen.is_some() {
+            note(
+                ui,
+                "Para voltar à de antes, use Configurações > Personalização > Tela de bloqueio.",
+            );
         }
     }
 
-    fn recent_grid(&mut self, ui: &mut Ui) {
+    fn recent_grid(&mut self, ui: &mut Ui, chosen: &mut MonitorWallpaper) {
         let palette = Palette::of(ui.ctx());
         let width = (ui.available_width() - 8.0) / 2.0;
         let recent = self.config.recent.clone();
@@ -78,7 +153,7 @@ impl ConfigApp {
                     let size = vec2(width, width * 9.0 / 16.0);
                     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                     self.paint_thumbnail(ui, rect, path, Fit::Cover, 6.0);
-                    let selected = self.config.wallpaper_path.as_ref() == Some(path);
+                    let selected = chosen.wallpaper_path.as_ref() == Some(path);
                     if selected || response.hovered() || response.has_focus() {
                         let color = if selected {
                             palette.accent
@@ -98,7 +173,7 @@ impl ConfigApp {
                         .on_hover_text(name);
                     // Sem reordenar: a lista não pode pular debaixo do cursor.
                     if response.clicked() {
-                        self.config.wallpaper_path = Some(path.clone());
+                        chosen.wallpaper_path = Some(path.clone());
                     }
                 }
             });
@@ -109,7 +184,13 @@ impl ConfigApp {
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
         if let Some(path) = dropped {
             if is_image(&path) || is_video(&path) {
-                self.config.set_wallpaper(path);
+                self.config.remember(path.clone());
+                let chosen = MonitorWallpaper {
+                    wallpaper_path: Some(path),
+                    ..self.shown_wallpaper()
+                };
+                let monitor = self.stage.monitor_id();
+                self.config.set_wallpaper_of(&monitor, chosen);
                 self.page = crate::Page::Wallpaper;
                 self.message = None;
             } else {

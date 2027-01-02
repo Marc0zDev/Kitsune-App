@@ -11,7 +11,9 @@ pub mod skin_library;
 pub mod taskbar;
 pub mod thumbnail;
 
-pub use config::{Config, Fit, Look, SkinSettings, TaskbarStyle};
+pub use config::{
+    Config, Fit, Look, MonitorWallpaper, Placement, SkinSettings, Spread, TaskbarStyle,
+};
 pub use desktop::{DesktopLayer, find_workerw};
 pub use fullscreen::is_fullscreen_active;
 pub use taskbar::set_taskbar_style;

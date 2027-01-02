@@ -10,9 +10,9 @@ mod surface;
 mod tray;
 
 use core_win32::{
-    Config, TaskbarStyle,
+    Config, Fit, Placement, TaskbarStyle,
     config::{beside_exe, is_image},
-    ipc, is_fullscreen_active, set_taskbar_style,
+    desktop, ipc, is_fullscreen_active, set_taskbar_style,
     taskbar::restore_taskbar,
 };
 use image::Image;
@@ -138,15 +138,45 @@ unsafe fn run() -> Result<()> {
     }
 }
 
-enum Wallpaper {
+struct Wallpaper {
+    placement: Placement,
+    content: Content,
+}
+
+enum Content {
     Video(Player),
     Image(Image),
+}
+
+impl Wallpaper {
+    fn new(control: HWND, placement: Placement, muted: bool) -> Result<Self> {
+        let content = if is_image(&placement.path) {
+            Content::Image(Image::new(&placement)?)
+        } else {
+            Content::Video(Player::new(control, &placement, muted)?)
+        };
+        Ok(Self { placement, content })
+    }
+
+    fn set_options(&mut self, fit: Fit, muted: bool) {
+        let result = match &mut self.content {
+            Content::Video(player) => player.set_options(fit, muted),
+            Content::Image(image) if fit != self.placement.fit => {
+                image.draw(&self.placement.path, fit)
+            }
+            Content::Image(_) => Ok(()),
+        };
+        self.placement.fit = fit;
+        if let Err(e) = result {
+            log(&format!("falha ao mudar as opções do wallpaper: {e}"));
+        }
+    }
 }
 
 struct App {
     control: HWND,
     config: Config,
-    wallpaper: Option<Wallpaper>,
+    wallpapers: Vec<Wallpaper>,
     skins: Option<Skins>,
     tray: Option<Tray>,
     paused_by_user: bool,
@@ -168,13 +198,13 @@ impl App {
         let mut app = Self {
             control,
             config,
-            wallpaper: None,
+            wallpapers: Vec::new(),
             skins,
             tray,
             paused_by_user: false,
             fullscreen: false,
         };
-        app.start_wallpaper();
+        app.sync_wallpapers();
         app.reload_skins();
         if app.styles_taskbar() {
             app.apply_taskbar();
@@ -186,7 +216,12 @@ impl App {
         match event {
             Event::Reload => self.reload(),
             Event::Media { event, code } if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 as u32 => {
-                self.fail(&format!("não foi possível tocar o vídeo (0x{code:08X})"));
+                let before = self.wallpapers.len();
+                self.wallpapers
+                    .retain(|w| !matches!(&w.content, Content::Video(p) if p.has_failed()));
+                if self.wallpapers.len() != before {
+                    self.status(&format!("não foi possível tocar o vídeo (0x{code:08X})"));
+                }
             }
             Event::Media { .. } => {}
             Event::Tray(CMD_CONFIGURE) => self.open_config(),
@@ -199,11 +234,11 @@ impl App {
             }
             Event::Tray(_) | Event::Quit => {}
             Event::DisplayChanged => {
-                self.start_wallpaper();
+                self.restart_wallpapers();
                 self.reload_skins();
             }
             Event::ExplorerRestarted => {
-                self.start_wallpaper();
+                self.restart_wallpapers();
                 if self.styles_taskbar() {
                     self.apply_taskbar();
                 }
@@ -223,11 +258,7 @@ impl App {
         };
         let old = std::mem::replace(&mut self.config, new);
 
-        if old.wallpaper_path != self.config.wallpaper_path || self.wallpaper.is_none() {
-            self.start_wallpaper();
-        } else if (old.fit, old.muted) != (self.config.fit, self.config.muted) {
-            self.update_wallpaper_options();
-        }
+        self.sync_wallpapers();
         // Sempre, para o "Aplicar" também recarregar skins editadas no disco.
         self.reload_skins();
 
@@ -245,35 +276,45 @@ impl App {
         }
     }
 
-    /// (Re)cria o wallpaper do zero; sem nenhum configurado, só remove o atual.
-    fn start_wallpaper(&mut self) {
-        self.wallpaper = None;
-        let Some(path) = self.config.wallpaper_path.clone() else {
-            return self.status("sem wallpaper");
-        };
-        let created = if is_image(&path) {
-            Image::new(&path, self.config.fit).map(Wallpaper::Image)
-        } else {
-            Player::new(self.control, &path, &self.config).map(Wallpaper::Video)
-        };
-        match created {
-            Ok(wallpaper) => {
-                self.wallpaper = Some(wallpaper);
-                self.update_pause();
-                self.status("rodando");
-            }
-            Err(e) => self.fail(&format!("falha ao abrir o wallpaper: {e}")),
-        }
+    fn restart_wallpapers(&mut self) {
+        self.wallpapers.clear();
+        self.sync_wallpapers();
     }
 
-    fn update_wallpaper_options(&mut self) {
-        let result = match (&mut self.wallpaper, &self.config.wallpaper_path) {
-            (Some(Wallpaper::Video(player)), _) => player.set_options(&self.config),
-            (Some(Wallpaper::Image(image)), Some(path)) => image.draw(path, self.config.fit),
-            _ => Ok(()),
-        };
-        if let Err(e) = result {
-            log(&format!("falha ao mudar as opções do wallpaper: {e}"));
+    /// Deixa na tela o que a configuração pede, sem recriar o que já está no lugar certo.
+    fn sync_wallpapers(&mut self) {
+        let wanted = self.config.placements(&desktop::monitors());
+        if wanted.is_empty() {
+            self.wallpapers.clear();
+            return self.status("sem wallpaper");
+        }
+        let mut old = std::mem::take(&mut self.wallpapers);
+        // Só o primeiro vídeo tem som, para os áudios não se misturarem.
+        let mut sound = !self.config.muted;
+        let mut failed = false;
+        for placement in wanted {
+            let muted = is_image(&placement.path) || !std::mem::take(&mut sound);
+            let current = old.iter().position(|w| {
+                w.placement.path == placement.path && w.placement.areas == placement.areas
+            });
+            if let Some(i) = current {
+                let mut wallpaper = old.swap_remove(i);
+                wallpaper.set_options(placement.fit, muted);
+                self.wallpapers.push(wallpaper);
+                continue;
+            }
+            let path = placement.path.clone();
+            match Wallpaper::new(self.control, placement, muted) {
+                Ok(wallpaper) => self.wallpapers.push(wallpaper),
+                Err(e) => {
+                    failed = true;
+                    self.status(&format!("falha ao abrir {}: {e}", path.display()));
+                }
+            }
+        }
+        self.update_pause();
+        if !failed {
+            self.status("rodando");
         }
     }
 
@@ -287,31 +328,39 @@ impl App {
 
     fn update_pause(&mut self) {
         let paused = self.paused_by_user || self.fullscreen;
-        if let Some(Wallpaper::Video(player)) = &mut self.wallpaper
-            && let Err(e) = player.set_paused(paused)
-        {
-            log(&format!("falha ao pausar/retomar: {e}"));
+        for wallpaper in &mut self.wallpapers {
+            if let Content::Video(player) = &mut wallpaper.content
+                && let Err(e) = player.set_paused(paused)
+            {
+                log(&format!("falha ao pausar/retomar: {e}"));
+            }
         }
     }
 
-    /// Devolve se o vídeo precisa de novas chamadas em breve.
+    /// Devolve se algum vídeo precisa de novas chamadas em breve.
     fn render(&mut self) -> bool {
-        let Some(Wallpaper::Video(player)) = &mut self.wallpaper else {
-            return false;
-        };
-        if !player.needs_render() {
-            return false;
-        }
-        if let Err(e) = player.render() {
+        let mut rendering = false;
+        let error = self
+            .wallpapers
+            .iter_mut()
+            .find_map(|w| match &mut w.content {
+                Content::Video(player) if player.needs_render() => {
+                    rendering = true;
+                    let error = player.render().err()?;
+                    Some((error, player.surface.is_alive()))
+                }
+                _ => None,
+            });
+        if let Some((e, alive)) = error {
             // Ex.: driver de vídeo reiniciado. Se a janela morreu, o Explorer está voltando
             // e `ExplorerRestarted` recria tudo.
-            let alive = player.surface.is_alive();
-            self.fail(&format!("falha ao desenhar: {e}"));
+            self.wallpapers.clear();
+            self.status(&format!("falha ao desenhar: {e}"));
             if alive {
-                self.start_wallpaper();
+                self.sync_wallpapers();
             }
         }
-        self.wallpaper.is_some()
+        rendering && !self.wallpapers.is_empty()
     }
 
     /// Atualiza as skins na hora certa; devolve quanto falta para a próxima.
@@ -354,13 +403,8 @@ impl App {
         }
     }
 
-    fn fail(&mut self, message: &str) {
-        self.wallpaper = None;
-        self.status(message);
-    }
-
     fn shutdown(mut self) {
-        self.wallpaper = None;
+        self.wallpapers.clear();
         if let Some(skins) = &self.skins {
             skins.save_positions();
         }

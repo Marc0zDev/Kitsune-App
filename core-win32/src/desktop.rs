@@ -6,7 +6,7 @@ use windows::{
         Graphics::{Dwm::*, Gdi::*},
         UI::WindowsAndMessaging::*,
     },
-    core::{BOOL, Result, w},
+    core::{BOOL, PCWSTR, Result, w},
 };
 
 /// Mensagem não documentada que faz o Progman criar o WorkerW do papel de parede.
@@ -110,10 +110,10 @@ impl DesktopLayer {
                 ..
             } = *self
             {
-                // Mantém o papel de parede estático abaixo do vídeo.
+                // Mantém o papel de parede estático abaixo de todos os wallpapers do Kitsune.
                 SetWindowPos(
                     workerw,
-                    Some(hwnd),
+                    Some(HWND_BOTTOM),
                     0,
                     0,
                     0,
@@ -127,8 +127,10 @@ impl DesktopLayer {
 }
 
 /// Monitor em coordenadas da tela virtual.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
+    /// Continua o mesmo depois de reiniciar o Windows.
+    pub id: String,
     pub rect: RECT,
     /// Sem a barra de tarefas.
     pub work: RECT,
@@ -138,13 +140,13 @@ pub struct Monitor {
 /// O principal vem primeiro.
 pub fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn push(handle: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
+        let mut extended = MONITORINFOEXW::default();
+        extended.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
         unsafe {
-            if GetMonitorInfoW(handle, &mut info).as_bool() {
+            if GetMonitorInfoW(handle, (&raw mut extended).cast()).as_bool() {
+                let info = extended.monitorInfo;
                 (*(out.0 as *mut Vec<Monitor>)).push(Monitor {
+                    id: monitor_id(&extended.szDevice),
                     rect: info.rcMonitor,
                     work: info.rcWork,
                     primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
@@ -157,6 +159,39 @@ pub fn monitors() -> Vec<Monitor> {
     let _ = unsafe { EnumDisplayMonitors(None, None, Some(push), LPARAM(&raw mut list as isize)) };
     list.sort_by_key(|m| (!m.primary, m.rect.left, m.rect.top));
     list
+}
+
+/// Caminho do dispositivo ligado à saída de vídeo, ou o nome da saída se ele faltar.
+unsafe fn monitor_id(output: &[u16; 32]) -> String {
+    const GET_DEVICE_INTERFACE_NAME: u32 = 1;
+    let mut device = DISPLAY_DEVICEW {
+        cb: size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    let found = unsafe {
+        EnumDisplayDevicesW(
+            PCWSTR(output.as_ptr()),
+            0,
+            &mut device,
+            GET_DEVICE_INTERFACE_NAME,
+        )
+    };
+    let name: &[u16] = if found.as_bool() && device.DeviceID[0] != 0 {
+        &device.DeviceID
+    } else {
+        output
+    };
+    let length = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..length])
+}
+
+pub fn bounding_rect(rects: &[RECT]) -> Option<RECT> {
+    rects.iter().copied().reduce(|a, b| RECT {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    })
 }
 
 /// Preferência do Windows por animações na interface.

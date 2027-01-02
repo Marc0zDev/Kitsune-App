@@ -39,7 +39,11 @@ impl Tray {
 
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_icon(Icon::from_rgba(icon::rgba(32), 32, 32)?)
+            .with_icon(Icon::from_rgba(
+                icon::TRAY.to_vec(),
+                icon::TRAY_SIZE,
+                icon::TRAY_SIZE,
+            )?)
             .with_tooltip("Kitsune")
             .build()?;
         Ok(Self { icon, pause })

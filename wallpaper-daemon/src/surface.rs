@@ -1,6 +1,6 @@
-//! Janela atrás dos ícones, cobrindo todos os monitores, com uma swap chain Direct3D 11.
+//! Janela atrás dos ícones, cobrindo as áreas de um wallpaper, com uma swap chain Direct3D 11.
 
-use core_win32::find_workerw;
+use core_win32::{desktop::bounding_rect, find_workerw};
 use windows::{
     Win32::{
         Foundation::*,
@@ -8,12 +8,11 @@ use windows::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::*,
             Dxgi::{Common::*, *},
-            Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::*,
     },
-    core::{BOOL, Interface, PCWSTR, Result, w},
+    core::{Interface, PCWSTR, Result, w},
 };
 
 const WALLPAPER_CLASS: PCWSTR = w!("Kitsune.Wallpaper");
@@ -24,20 +23,19 @@ pub struct Surface {
     pub device: ID3D11Device,
     context: ID3D11DeviceContext,
     swap_chain: IDXGISwapChain1,
-    /// Monitores em coordenadas da janela.
-    pub monitors: Vec<RECT>,
+    /// Onde o wallpaper aparece, em coordenadas da janela.
+    pub areas: Vec<RECT>,
 }
 
 impl Surface {
     /// A janela só aparece depois de `attach`.
-    pub fn new() -> Result<Self> {
-        let mut monitors = monitor_rects();
-        let screen = bounding_rect(&monitors).ok_or(ERROR_NOT_FOUND)?;
-        for m in &mut monitors {
-            m.left -= screen.left;
-            m.right -= screen.left;
-            m.top -= screen.top;
-            m.bottom -= screen.top;
+    pub fn new(mut areas: Vec<RECT>) -> Result<Self> {
+        let screen = bounding_rect(&areas).ok_or(ERROR_NOT_FOUND)?;
+        for area in &mut areas {
+            area.left -= screen.left;
+            area.right -= screen.left;
+            area.top -= screen.top;
+            area.bottom -= screen.top;
         }
         unsafe {
             let window = Window::create(screen)?;
@@ -49,7 +47,7 @@ impl Surface {
                 device,
                 context,
                 swap_chain,
-                monitors,
+                areas,
             })
         }
     }
@@ -171,23 +169,4 @@ unsafe fn create_swap_chain(
         };
         factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None)
     }
-}
-
-fn monitor_rects() -> Vec<RECT> {
-    unsafe extern "system" fn push(_: HMONITOR, _: HDC, rect: *mut RECT, out: LPARAM) -> BOOL {
-        unsafe { (*(out.0 as *mut Vec<RECT>)).push(*rect) };
-        true.into()
-    }
-    let mut rects: Vec<RECT> = Vec::new();
-    let _ = unsafe { EnumDisplayMonitors(None, None, Some(push), LPARAM(&raw mut rects as isize)) };
-    rects
-}
-
-fn bounding_rect(rects: &[RECT]) -> Option<RECT> {
-    rects.iter().copied().reduce(|a, b| RECT {
-        left: a.left.min(b.left),
-        top: a.top.min(b.top),
-        right: a.right.max(b.right),
-        bottom: a.bottom.max(b.bottom),
-    })
 }

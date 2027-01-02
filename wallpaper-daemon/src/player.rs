@@ -2,8 +2,7 @@
 //! para a janela atrás dos ícones.
 
 use crate::{layout, surface::Surface};
-use core_win32::{Config, Fit};
-use std::path::Path;
+use core_win32::{Fit, Placement};
 use windows::{
     Win32::{
         Foundation::*,
@@ -27,28 +26,33 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(control: HWND, video: &Path, config: &Config) -> Result<Self> {
-        let surface = Surface::new()?;
+    pub fn new(control: HWND, placement: &Placement, muted: bool) -> Result<Self> {
+        let surface = Surface::new(placement.areas.clone())?;
         unsafe {
             let engine = create_engine(&surface.device, control)?;
             engine.SetLoop(true)?;
-            engine.SetMuted(config.muted)?;
-            engine.SetSource(&BSTR::from_wide(&HSTRING::from(video)))?;
+            engine.SetMuted(muted)?;
+            engine.SetSource(&BSTR::from_wide(&HSTRING::from(placement.path.as_path())))?;
             engine.Play()?;
             surface.attach()?;
             Ok(Self {
                 engine,
                 surface,
-                fit: config.fit,
+                fit: placement.fit,
                 paused: false,
                 has_frame: false,
             })
         }
     }
 
-    pub fn set_options(&mut self, config: &Config) -> Result<()> {
-        self.fit = config.fit;
-        unsafe { self.engine.SetMuted(config.muted) }
+    pub fn set_options(&mut self, fit: Fit, muted: bool) -> Result<()> {
+        self.fit = fit;
+        unsafe { self.engine.SetMuted(muted) }
+    }
+
+    /// Se o vídeo parou com erro; o aviso do engine não diz de qual deles veio.
+    pub fn has_failed(&self) -> bool {
+        unsafe { self.engine.GetError() }.is_ok()
     }
 
     pub fn set_paused(&mut self, paused: bool) -> Result<()> {
@@ -89,8 +93,8 @@ impl Player {
             }
 
             let target = self.surface.begin()?;
-            for &monitor in &self.surface.monitors {
-                let (src, dst) = layout::place(self.fit, size, monitor);
+            for &area in &self.surface.areas {
+                let (src, dst) = layout::place(self.fit, size, area);
                 self.engine
                     .TransferVideoFrame(&target, Some(&src), &dst, None)?;
             }

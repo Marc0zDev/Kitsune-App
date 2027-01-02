@@ -6,7 +6,10 @@ use windows::{
         Foundation::{E_FAIL, SIZE},
         Graphics::Gdi::*,
         System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
-        UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT},
+        UI::Shell::{
+            IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT,
+            SIIGBF_THUMBNAILONLY,
+        },
     },
     core::{HSTRING, Result},
 };
@@ -37,7 +40,8 @@ unsafe fn load_initialized(path: &Path, size: SIZE) -> Result<Thumbnail> {
     unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
-        let bitmap = factory.GetImage(size, SIIGBF_RESIZETOFIT)?;
+        // Sem miniatura é erro: o ícone genérico do arquivo não serve de prévia.
+        let bitmap = factory.GetImage(size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY)?;
         let result = read_pixels(bitmap);
         let _ = DeleteObject(bitmap.into());
         result

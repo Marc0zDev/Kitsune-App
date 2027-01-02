@@ -9,3 +9,10 @@ skin-render = { path = "../skin-render" }
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow"] }
 raw-window-handle = "0.6"
 rfd = { version = "0.18.0", default-features = false }
+windows = { version = "0.62", features = [
+    "Storage_Streams",
+    "System_UserProfile",
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+] }

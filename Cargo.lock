@@ -275,6 +275,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "skin-render",
+ "windows",
 ]
 
 [[package]]

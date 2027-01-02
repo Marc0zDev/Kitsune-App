@@ -7,7 +7,7 @@ use crate::{
     thumbnails::Thumbnail,
 };
 use core_win32::{
-    Config, Fit, SkinSettings, TaskbarStyle,
+    Config, Fit, SkinSettings, Spread, TaskbarStyle,
     desktop::{self, Monitor},
     skin::{Skin, Variable},
     skin_library::{self, Positions},
@@ -95,7 +95,11 @@ impl Stage {
     }
 
     pub fn current_monitor(&self) -> Option<Monitor> {
-        self.monitors.get(self.monitor).copied()
+        self.monitors.get(self.monitor).cloned()
+    }
+
+    pub fn monitor_id(&self) -> String {
+        self.current_monitor().map_or_else(String::new, |m| m.id)
     }
 
     pub fn variables(&self, id: &str) -> Vec<Variable> {
@@ -332,7 +336,7 @@ impl ConfigApp {
         });
     }
 
-    fn paint_wallpaper(&mut self, ui: &Ui, screen: Rect) {
+    fn paint_wallpaper(&mut self, ui: &mut Ui, screen: Rect) {
         self.paint_current(ui, screen);
         if ui.input(|i| !i.raw.hovered_files.is_empty()) {
             ui.painter()
@@ -347,14 +351,37 @@ impl ConfigApp {
         }
     }
 
-    fn paint_current(&mut self, ui: &Ui, screen: Rect) {
-        if let Some(path) = self.config.wallpaper_path.clone() {
-            self.paint_thumbnail(ui, screen, &path, self.config.fit, 8.0);
+    fn paint_current(&mut self, ui: &mut Ui, screen: Rect) {
+        let shown = self.shown_wallpaper();
+        if let Some(path) = shown.wallpaper_path {
+            let whole = self.wallpaper_rect(screen);
+            let radius = if whole == screen { 8.0 } else { 0.0 };
+            let mut ui = ui.new_child(egui::UiBuilder::new());
+            ui.set_clip_rect(screen.intersect(ui.clip_rect()));
+            self.paint_thumbnail(&ui, whole, &path, shown.fit, radius);
         } else if let Some(path) = self.windows_wallpaper.clone() {
             self.paint_thumbnail(ui, screen, &path, Fit::Cover, 8.0);
         } else {
             ui.painter().rect_filled(screen, 8.0, Color32::BLACK);
         }
+    }
+
+    /// Onde o wallpaper cai na prévia; estendido, ele passa das bordas do monitor mostrado.
+    fn wallpaper_rect(&self, screen: Rect) -> Rect {
+        let rects: Vec<_> = self.stage.monitors.iter().map(|m| m.rect).collect();
+        let (Some(monitor), Some(all)) =
+            (self.stage.current_monitor(), desktop::bounding_rect(&rects))
+        else {
+            return screen;
+        };
+        if self.config.spread != Spread::Extend || all == monitor.rect {
+            return screen;
+        }
+        let r = monitor.rect;
+        let zoom = screen.width() / (r.right - r.left) as f32;
+        let offset = vec2((all.left - r.left) as f32, (all.top - r.top) as f32);
+        let size = vec2((all.right - all.left) as f32, (all.bottom - all.top) as f32);
+        Rect::from_min_size(screen.min + offset * zoom, size * zoom)
     }
 
     /// Miniatura já no enquadramento escolhido, ou um texto explicando a falta dela.

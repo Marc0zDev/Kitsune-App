@@ -1,11 +1,13 @@
 //! `config.json`, guardado ao lado dos executáveis.
 
+use crate::desktop::{Monitor, bounding_rect};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
+use windows::Win32::Foundation::RECT;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,6 +19,34 @@ pub enum Fit {
     Contain,
     /// Estica para o tamanho do monitor.
     Stretch,
+}
+
+/// Como o wallpaper se divide entre os monitores.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Spread {
+    /// O mesmo, inteiro, em cada monitor.
+    #[default]
+    Repeat,
+    /// Um só, atravessando todos.
+    Extend,
+    /// Cada monitor com o seu.
+    Each,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorWallpaper {
+    pub wallpaper_path: Option<PathBuf>,
+    pub fit: Fit,
+}
+
+/// Um wallpaper a mostrar e os retângulos da tela virtual em que ele aparece inteiro.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placement {
+    pub path: PathBuf,
+    pub fit: Fit,
+    pub areas: Vec<RECT>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +103,9 @@ pub struct Config {
     /// Últimos wallpapers usados, do mais novo para o mais antigo.
     pub recent: Vec<PathBuf>,
     pub fit: Fit,
+    pub spread: Spread,
+    /// Wallpapers do modo `Each`, pelo id do monitor; quem não está aqui usa o geral.
+    pub monitors: BTreeMap<String, MonitorWallpaper>,
     pub muted: bool,
     pub pause_on_fullscreen: bool,
     pub taskbar_style: TaskbarStyle,
@@ -94,6 +127,8 @@ impl Default for Config {
             wallpaper_path: None,
             recent: Vec::new(),
             fit: Fit::Cover,
+            spread: Spread::Repeat,
+            monitors: BTreeMap::new(),
             muted: true,
             pause_on_fullscreen: true,
             taskbar_style: TaskbarStyle::Normal,
@@ -140,12 +175,55 @@ impl Config {
             })
     }
 
-    /// Escolhe o wallpaper e o põe no topo dos recentes.
-    pub fn set_wallpaper(&mut self, path: PathBuf) {
+    /// Põe um wallpaper no topo dos recentes.
+    pub fn remember(&mut self, path: PathBuf) {
         self.recent.retain(|p| *p != path);
-        self.recent.insert(0, path.clone());
+        self.recent.insert(0, path);
         self.recent.truncate(MAX_RECENT);
-        self.wallpaper_path = Some(path);
+    }
+
+    /// O que vale para um monitor no modo atual.
+    pub fn wallpaper_of(&self, monitor: &str) -> MonitorWallpaper {
+        let own = self.monitors.get(monitor);
+        own.filter(|_| self.spread == Spread::Each)
+            .cloned()
+            .unwrap_or_else(|| MonitorWallpaper {
+                wallpaper_path: self.wallpaper_path.clone(),
+                fit: self.fit,
+            })
+    }
+
+    /// Muda só o monitor no modo `Each`; nos outros, o wallpaper geral.
+    pub fn set_wallpaper_of(&mut self, monitor: &str, wallpaper: MonitorWallpaper) {
+        if self.spread == Spread::Each {
+            self.monitors.insert(monitor.into(), wallpaper);
+        } else {
+            self.wallpaper_path = wallpaper.wallpaper_path;
+            self.fit = wallpaper.fit;
+        }
+    }
+
+    pub fn placements(&self, monitors: &[Monitor]) -> Vec<Placement> {
+        let rects: Vec<RECT> = monitors.iter().map(|m| m.rect).collect();
+        let groups: Vec<(&str, Vec<RECT>)> = match self.spread {
+            Spread::Repeat => vec![("", rects)],
+            Spread::Extend => vec![("", bounding_rect(&rects).into_iter().collect())],
+            // shortcut: o mesmo vídeo em dois monitores é decodificado duas vezes; agrupar se pesar.
+            Spread::Each => monitors
+                .iter()
+                .map(|m| (m.id.as_str(), vec![m.rect]))
+                .collect(),
+        };
+        groups
+            .into_iter()
+            .filter_map(|(monitor, areas)| {
+                let MonitorWallpaper {
+                    wallpaper_path,
+                    fit,
+                } = self.wallpaper_of(monitor);
+                wallpaper_path.map(|path| Placement { path, fit, areas })
+            })
+            .collect()
     }
 
     pub fn path() -> io::Result<PathBuf> {
@@ -192,15 +270,61 @@ mod tests {
     fn recent_is_unique_and_limited() {
         let mut c = Config::default();
         for i in 0..12 {
-            c.set_wallpaper(format!("{i}.png").into());
+            c.remember(format!("{i}.png").into());
         }
-        c.set_wallpaper("8.png".into());
+        c.remember("8.png".into());
         assert_eq!(c.recent.len(), MAX_RECENT);
         assert_eq!(c.recent[0], PathBuf::from("8.png"));
         assert_eq!(
             c.recent.iter().filter(|p| p.as_os_str() == "8.png").count(),
             1
         );
+    }
+
+    #[test]
+    fn placements_follow_the_spread() {
+        let monitor = |id: &str, left, right| Monitor {
+            id: id.into(),
+            rect: RECT {
+                left,
+                top: 0,
+                right,
+                bottom: 1080,
+            },
+            work: RECT::default(),
+            primary: left == 0,
+        };
+        let monitors = [monitor("a", 0, 1920), monitor("b", -1280, 0)];
+        let mut c = Config {
+            wallpaper_path: Some("geral.png".into()),
+            ..Config::default()
+        };
+        let all = c.placements(&monitors);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].areas, [monitors[0].rect, monitors[1].rect]);
+
+        c.spread = Spread::Extend;
+        let all = c.placements(&monitors);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].areas, [monitor("", -1280, 1920).rect]);
+
+        c.spread = Spread::Each;
+        let own = MonitorWallpaper {
+            wallpaper_path: Some("b.mp4".into()),
+            fit: Fit::Contain,
+        };
+        c.set_wallpaper_of("b", own);
+        let all = c.placements(&monitors);
+        assert_eq!(all[0].path, PathBuf::from("geral.png"));
+        assert_eq!(
+            (&all[1].path, all[1].fit),
+            (&PathBuf::from("b.mp4"), Fit::Contain)
+        );
+        assert_eq!(all[1].areas, [monitors[1].rect]);
+
+        // Remover de um monitor não afeta o outro.
+        c.set_wallpaper_of("b", MonitorWallpaper::default());
+        assert_eq!(c.placements(&monitors).len(), 1);
     }
 
     #[test]

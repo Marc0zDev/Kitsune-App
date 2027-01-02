@@ -1,7 +1,7 @@
 //! Imagem parada como wallpaper: desenha um quadro e não gasta mais nada.
 
 use crate::{layout, surface::Surface};
-use core_win32::Fit;
+use core_win32::{Fit, Placement};
 use skin_render::picture::{imaging_factory, load};
 use std::path::Path;
 use windows::{
@@ -21,11 +21,11 @@ pub struct Image {
 }
 
 impl Image {
-    pub fn new(path: &Path, fit: Fit) -> Result<Self> {
+    pub fn new(placement: &Placement) -> Result<Self> {
         let image = Self {
-            surface: Surface::new()?,
+            surface: Surface::new(placement.areas.clone())?,
         };
-        image.draw(path, fit)?;
+        image.draw(&placement.path, placement.fit)?;
         image.surface.attach()?;
         Ok(image)
     }
@@ -53,8 +53,8 @@ impl Image {
             )?;
 
             target.BeginDraw();
-            for &monitor in &self.surface.monitors {
-                let (src, dst) = layout::place(fit, size, monitor);
+            for &area in &self.surface.areas {
+                let (src, dst) = layout::place(fit, size, area);
                 let crop = crop_in_pixels(src, size);
                 let scaled = scale(&imaging, &picture, crop, dst)?;
                 let bitmap = target.CreateBitmapFromWicBitmap(&scaled, None)?;

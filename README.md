@@ -18,6 +18,13 @@ precisam ficar na mesma pasta; `config.json`, `daemon.log`, `skins-positions.jso
 
 Wallpapers: MP4, M4V, MOV, WMV, JPG, PNG, BMP, WebP e TIFF.
 
+Com mais de um monitor, a aba Wallpaper deixa repetir o mesmo em todos, estender um só por todos
+eles ou escolher um para cada (selecione o monitor embaixo da prévia). Com vários vídeos, só o
+primeiro tem som.
+
+A tela de bloqueio aceita os mesmos arquivos, mas de um vídeo fica só uma imagem parada: o
+Windows não permite vídeo ali. Para voltar à anterior, use as Configurações do Windows.
+
 Requisitos: Rust `stable-x86_64-pc-windows-msvc`, MSVC e Windows 11 SDK.
 
 Se o linker der `LNK1104`, o caminho da pasta é longo demais (limite de 260 caracteres):
@@ -60,6 +67,5 @@ Não há suporte a plugins, WebParser, scripts Lua, ações de clique, bangs nem
 - `SetWindowCompositionAttribute` não é documentada; versões recentes do Windows 11 podem
   ignorar os fundos Transparente, Desfoque e Acrílico. A opacidade usa uma API documentada.
 - Lively, Wallpaper Engine e TranslucentTB disputam os mesmos recursos: feche-os antes.
-- O mesmo wallpaper aparece em todos os monitores.
 - Na prévia, vídeos aparecem parados e a barra de tarefas é uma aproximação.
-- A pausa automática considera só a janela em foco.
+- A pausa automática considera só a janela em foco e pausa os vídeos de todos os monitores.

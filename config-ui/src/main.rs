@@ -2,13 +2,14 @@
 #![windows_subsystem = "windows"]
 
 mod gallery;
+mod lock_screen;
 mod pages;
 mod stage;
 mod theme;
 mod thumbnails;
 
 use core_win32::{
-    Config,
+    Config, MonitorWallpaper,
     config::beside_exe,
     desktop, icon, ipc,
     skin_library::{self, Positions},
@@ -17,7 +18,11 @@ use eframe::egui::{self, RichText};
 use gallery::Gallery;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use stage::Stage;
-use std::{path::PathBuf, process::Command, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::Instant,
+};
 use theme::Palette;
 use thumbnails::{Thumbnail, Thumbnails};
 
@@ -27,9 +32,9 @@ fn main() -> eframe::Result {
             .with_inner_size([1140.0, 720.0])
             .with_min_inner_size([860.0, 540.0])
             .with_icon(egui::IconData {
-                rgba: icon::rgba(64),
-                width: 64,
-                height: 64,
+                rgba: icon::FACE.to_vec(),
+                width: icon::FACE_SIZE,
+                height: icon::FACE_SIZE,
             }),
         centered: true,
         ..Default::default()
@@ -52,6 +57,9 @@ struct ConfigApp {
     config: Config,
     /// Como está no disco, para saber se há algo a aplicar.
     saved: Config,
+    /// Escolhida para a tela de bloqueio e ainda não aplicada. Não vai para o `config.json`:
+    /// o Windows guarda a imagem, e ela pode ser trocada fora daqui.
+    lock_screen: Option<PathBuf>,
     page: Page,
     stage: Stage,
     logo: egui::TextureHandle,
@@ -96,9 +104,10 @@ impl ConfigApp {
         let mut app = Self {
             saved: config.clone(),
             config,
+            lock_screen: None,
             page: Page::Wallpaper,
             stage,
-            logo: ctx.load_texture("logo", fox(palette), egui::TextureOptions::LINEAR),
+            logo: load_logo(ctx),
             thumbnails: Thumbnails::new(ctx.clone()),
             windows_wallpaper: desktop::windows_wallpaper(),
             skins: Vec::new(),
@@ -125,12 +134,14 @@ impl ConfigApp {
     }
 
     fn has_changes(&self) -> bool {
-        self.config != self.saved || !self.stage.moved.is_empty()
+        self.config != self.saved || !self.stage.moved.is_empty() || self.lock_screen.is_some()
     }
 
     fn apply(&mut self) -> bool {
-        match save_and_notify(&self.config, &self.stage.moved) {
+        let lock_screen = self.lock_screen.as_deref();
+        match save_and_notify(&self.config, &self.stage.moved, lock_screen) {
             Ok(()) => {
+                self.lock_screen = None;
                 self.saved = self.config.clone();
                 self.stage.applied();
                 self.message = Some(("Aplicado.".into(), false));
@@ -143,9 +154,14 @@ impl ConfigApp {
         }
     }
 
+    /// Wallpaper do monitor mostrado na prévia.
+    fn shown_wallpaper(&self) -> MonitorWallpaper {
+        self.config.wallpaper_of(&self.stage.monitor_id())
+    }
+
     /// Leva a paleta em direção à cor do wallpaper mostrado.
     fn update_mood(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let shown = self.config.wallpaper_path.clone();
+        let shown = self.shown_wallpaper().wallpaper_path;
         let target = match shown.or_else(|| self.windows_wallpaper.clone()) {
             None => Palette::new(None),
             Some(path) => match self.thumbnails.get(&path) {
@@ -159,7 +175,6 @@ impl ConfigApp {
             mood.from = mood.shown.unwrap_or(mood.to);
             mood.to = target;
             mood.start = Instant::now();
-            self.logo.set(fox(target), egui::TextureOptions::LINEAR);
         }
         let mut t = mood.start.elapsed().as_secs_f32() / MOOD_SECONDS;
         if t >= 1.0 || !mood.animated {
@@ -209,6 +224,7 @@ impl ConfigApp {
             let changed = self.has_changes();
             if changed && theme::quiet_button(ui, "Descartar").clicked() {
                 self.config = self.saved.clone();
+                self.lock_screen = None;
                 self.stage.moved.clear();
                 self.message = None;
             }
@@ -226,9 +242,11 @@ impl ConfigApp {
     }
 }
 
-fn fox(palette: Palette) -> egui::ColorImage {
-    let [r, g, b, _] = palette.accent.to_array();
-    egui::ColorImage::from_rgba_unmultiplied([96, 96], &icon::tinted(96, [r, g, b]))
+fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let image = egui::ColorImage::from_rgba_unmultiplied([icon::FACE_SIZE as usize; 2], icon::FACE);
+    // Mipmaps, porque aparece bem menor do que é.
+    let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+    ctx.load_texture("logo", image, options)
 }
 
 impl eframe::App for ConfigApp {
@@ -313,7 +331,14 @@ impl eframe::App for ConfigApp {
     }
 }
 
-fn save_and_notify(config: &Config, moved: &Positions) -> Result<(), Box<dyn std::error::Error>> {
+fn save_and_notify(
+    config: &Config,
+    moved: &Positions,
+    lock_screen: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(path) = lock_screen {
+        lock_screen::set(path).map_err(|e| format!("tela de bloqueio: {e}"))?;
+    }
     config.save()?;
     skin_library::save_positions(moved)?;
     if !ipc::notify_reload()? {
